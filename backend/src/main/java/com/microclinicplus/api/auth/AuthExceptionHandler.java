@@ -6,11 +6,18 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import com.microclinicplus.api.patient.PatientException;
+
 @RestControllerAdvice
 public class AuthExceptionHandler {
 
     @ExceptionHandler(AuthException.class)
     ProblemDetail handleAuthException(AuthException exception) {
+        return ProblemDetail.forStatusAndDetail(exception.getStatus(), exception.getMessage());
+    }
+
+    @ExceptionHandler(PatientException.class)
+    ProblemDetail handlePatientException(PatientException exception) {
         return ProblemDetail.forStatusAndDetail(exception.getStatus(), exception.getMessage());
     }
 

@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { ClinicWorkspace } from './ClinicWorkspace'
+import { setCurrentAccessToken } from './clinicApi'
 import './login.css'
 
 type IconName = 'shield' | 'lock' | 'medical' | 'clipboard' | 'settings' | 'mail' | 'eye' | 'eyeOff' | 'arrow' | 'help'
-type Role = 'ROLE_ADMIN' | 'ROLE_MEDICO' | 'ROLE_RECEPCAO' | 'ROLE_PACIENTE'
+export type Role = 'ROLE_ADMIN' | 'ROLE_MEDICO' | 'ROLE_RECEPCAO' | 'ROLE_PACIENTE'
 type AuthResponse = {
   requiresTwoFactor: boolean
   accessToken: string | null
@@ -196,6 +198,7 @@ function App() {
         throw new Error('A resposta de autenticação está incompleta.')
       }
       setAccessToken(session.accessToken)
+      setCurrentAccessToken(session.accessToken)
       setUser({ name: session.name, role: session.role })
       setStep('authenticated')
     }
@@ -233,6 +236,7 @@ function App() {
       throw new Error('A resposta de autenticação está incompleta.')
     }
     setAccessToken(session.accessToken)
+    setCurrentAccessToken(session.accessToken)
     setUser({ name: session.name, role: session.role })
     setChallengeToken(null)
     setStep('authenticated')
@@ -293,6 +297,7 @@ function App() {
     try {
       await postAuth<void>('logout')
       setAccessToken(null)
+      setCurrentAccessToken(null)
       setUser(null)
       setStep('credentials')
       setChallengeToken(null)
@@ -307,6 +312,18 @@ function App() {
 
   function handlePasswordKeyUp(event: KeyboardEvent<HTMLInputElement>) {
     setCapsLock(event.getModifierState('CapsLock'))
+  }
+
+  if (step === 'authenticated' && accessToken && user) {
+    return (
+      <ClinicWorkspace
+        user={user}
+        accessToken={accessToken}
+        onLogout={() => void handleLogout()}
+        logoutMessage={message}
+        isLoggingOut={isSubmitting}
+      />
+    )
   }
 
   const roleLabels: Record<Role, string> = {

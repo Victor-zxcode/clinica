@@ -11,6 +11,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriUtils;
+import com.microclinicplus.api.patient.Patient;
+import com.microclinicplus.api.patient.PatientRepository;
 
 @Service
 public class UserProvisioningService {
@@ -20,6 +22,7 @@ public class UserProvisioningService {
     private final UserAccountRepository users;
     private final PasswordEncoder passwordEncoder;
     private final JdbcTemplate jdbcTemplate;
+    private final PatientRepository patients;
     private final GoogleAuthenticator authenticator = new GoogleAuthenticator();
     private final byte[] bootstrapTokenHash;
 
@@ -27,10 +30,12 @@ public class UserProvisioningService {
             UserAccountRepository users,
             PasswordEncoder passwordEncoder,
             JdbcTemplate jdbcTemplate,
+            PatientRepository patients,
             @Value("${app.auth.bootstrap-token:}") String bootstrapToken) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
+        this.patients = patients;
         if (bootstrapToken != null && !bootstrapToken.isBlank() && bootstrapToken.length() < 32) {
             throw new IllegalStateException("BOOTSTRAP_TOKEN must contain at least 32 characters.");
         }
@@ -83,6 +88,14 @@ public class UserProvisioningService {
         if (users.existsByNormalizedCpf(normalizedCpf)) {
             throw new AuthException(HttpStatus.CONFLICT, "Já existe uma conta com este CPF.");
         }
+        Patient linkedPatient = patients.findByNormalizedCpf(normalizedCpf).orElse(null);
+        if (role == Role.ROLE_PACIENTE) {
+            if (linkedPatient == null || !linkedPatient.isAtivo()) {
+                throw new AuthException(HttpStatus.BAD_REQUEST, "O CPF precisa corresponder a um paciente ativo.");
+            }
+        } else if (linkedPatient != null) {
+            throw new AuthException(HttpStatus.CONFLICT, "Este CPF já pertence a um paciente.");
+        }
 
         UserAccount user = new UserAccount();
         user.setNome(name.trim());
@@ -90,6 +103,9 @@ public class UserProvisioningService {
         user.setCpf(normalizedCpf);
         user.setSenhaHash(passwordEncoder.encode(password));
         user.setRole(role);
+        if (role == Role.ROLE_PACIENTE) {
+            user.setPaciente(linkedPatient);
+        }
         user.setAtivo(true);
         user.setExige2fa(role.requiresTwoFactor());
         if (role.requiresTwoFactor()) {

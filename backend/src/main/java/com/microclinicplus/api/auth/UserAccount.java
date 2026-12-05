@@ -10,7 +10,10 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 
+import com.microclinicplus.api.patient.Patient;
 @Entity
 @Table(name = "tb_usuarios")
 public class UserAccount {
@@ -49,6 +52,10 @@ public class UserAccount {
 
     @Column(name = "bloqueado_ate")
     private Instant bloqueadoAte;
+
+    @ManyToOne
+    @JoinColumn(name = "paciente_id")
+    private Patient paciente;
 
     public UserAccount() {
     }
@@ -135,5 +142,13 @@ public class UserAccount {
 
     public void setBloqueadoAte(Instant bloqueadoAte) {
         this.bloqueadoAte = bloqueadoAte;
+    }
+
+    public Long getPacienteId() {
+        return paciente == null ? null : paciente.getId();
+    }
+
+    public void setPaciente(Patient paciente) {
+        this.paciente = paciente;
     }
 }
