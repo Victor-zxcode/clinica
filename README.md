@@ -6,7 +6,13 @@ usuários registrados; não há contas ou credenciais de demonstração.
 
 ## Iniciar a stack local
 
-Requer Node.js, Docker Desktop e Java 21.
+Requer Node.js, Docker Desktop e Java 21. Crie `.env` a partir do exemplo e
+substitua cada valor `replace-with-*` por um segredo local aleatório antes de
+iniciar os serviços:
+
+```powershell
+Copy-Item .env.example .env
+```
 
 1. Inicie o Docker Desktop e os serviços de desenvolvimento:
 
@@ -23,6 +29,8 @@ Requer Node.js, Docker Desktop e Java 21.
 
    ```powershell
    $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
+   $env:DATABASE_PASSWORD = (Get-Content .env | Where-Object { $_ -match '^DATABASE_PASSWORD=' } | Select-Object -First 1) -replace '^DATABASE_PASSWORD=', ''
+   $env:JWT_SECRET = (Get-Content .env | Where-Object { $_ -match '^JWT_SECRET=' } | Select-Object -First 1) -replace '^JWT_SECRET=', ''
    $env:BOOTSTRAP_TOKEN = (Get-Content .env | Where-Object { $_ -match '^BOOTSTRAP_TOKEN=' } | Select-Object -First 1) -replace '^BOOTSTRAP_TOKEN=', ''
    .\backend\mvnw.cmd -f backend\pom.xml spring-boot:run
    ```
@@ -40,6 +48,8 @@ Requer Node.js, Docker Desktop e Java 21.
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
+$env:DATABASE_PASSWORD = (Get-Content .env | Where-Object { $_ -match '^DATABASE_PASSWORD=' } | Select-Object -First 1) -replace '^DATABASE_PASSWORD=', ''
+$env:JWT_SECRET = (Get-Content .env | Where-Object { $_ -match '^JWT_SECRET=' } | Select-Object -First 1) -replace '^JWT_SECRET=', ''
 .\backend\mvnw.cmd -f backend\pom.xml test
 npm --prefix frontend run lint
 npm --prefix frontend run build

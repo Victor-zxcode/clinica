@@ -31,7 +31,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "app.auth.bootstrap-token=test-bootstrap-token-that-is-at-least-thirty-two-characters")
+@SpringBootTest(properties = {
+		"app.auth.bootstrap-token=test-bootstrap-token-that-is-at-least-thirty-two-characters",
+		"app.jwt.secret=test-signing-secret-that-is-long-enough-for-tests"
+})
 @AutoConfigureMockMvc
 class MicroClinicplusApiApplicationTests {
 
