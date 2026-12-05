@@ -22,8 +22,7 @@ Copy-Item .env.example .env
 
    PostgreSQL 16 com PostGIS fica disponível em `localhost:5433`, e Redis em
    `localhost:6379`.
-   As credenciais padrão são para desenvolvimento local; não as utilize em
-   outros ambientes.
+   As credenciais são carregadas do `.env` local e não são versionadas.
 
 2. Em um terminal, inicie a API:
 
