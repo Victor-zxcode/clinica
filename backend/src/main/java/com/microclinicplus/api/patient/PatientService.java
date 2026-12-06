@@ -47,7 +47,7 @@ public class PatientService {
             String actorEmail,
             String ipAddress) {
         UserAccount actor = requireActor(actorEmail);
-        String normalizedSearch = search == null || search.isBlank() ? null : search.trim();
+        String normalizedSearch = search == null || search.isBlank() ? "" : search.trim();
         Page<Patient> page = patients.search(normalizedSearch, active, pageable);
         recordAccesses(page.getContent(), actor.getId(), ipAddress);
         return page.map(PatientService::toResponse);

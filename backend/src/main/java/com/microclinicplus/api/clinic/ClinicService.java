@@ -658,8 +658,12 @@ public class ClinicService {
     }
 
     private void authorizeClinicalAccess(long recordId, UserAccount actor) {
-        Map<String, Object> record = jdbc.queryForMap(
+        List<Map<String, Object>> records = jdbc.queryForList(
                 "SELECT medico_id, paciente_id FROM tb_prontuarios WHERE id = ?", recordId);
+        if (records.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Prontuário não encontrado.");
+        }
+        Map<String, Object> record = records.getFirst();
         long patientId = ((Number) record.get("paciente_id")).longValue();
         if (actor.getRole() == Role.ROLE_MEDICO) {
             Long doctorUserId = jdbc.queryForObject(

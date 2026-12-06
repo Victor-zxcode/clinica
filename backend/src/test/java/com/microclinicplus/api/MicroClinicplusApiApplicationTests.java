@@ -11,6 +11,9 @@ import com.warrenstrange.googleauth.GoogleAuthenticator;
 import jakarta.servlet.http.Cookie;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,10 +27,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
@@ -710,6 +715,513 @@ class MicroClinicplusApiApplicationTests {
 							.contentType(MediaType.APPLICATION_JSON).content(appointmentBody))
 					.andExpect(status().isConflict());
 		}
+
+	@Test
+	void appointmentRequiresConsentFutureHalfHourSlotAndAvailableSchedule() throws Exception {
+		ClinicFixture fixture = createClinicFixture(false);
+		var receptionist = user("reception@example.test")
+				.authorities(new SimpleGrantedAuthority(Role.ROLE_RECEPCAO.name()));
+
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.detail").value(
+						"O paciente precisa aceitar o termo LGPD antes do agendamento."));
+
+		mockMvc.perform(post("/api/v1/pacientes/{patientId}/consentimento", fixture.pacienteId())
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"aceito\":true}"))
+				.andExpect(status().isOk());
+
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio().plusMinutes(15))))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.detail").value(
+						"O agendamento deve ser futuro e iniciar em um bloco de 30 minutos."));
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio().plusHours(5))))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.detail").value("O médico não atende nesse horário."));
+
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.fim").value(fixture.inicio().plusMinutes(30)
+						.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX"))));
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isConflict());
+	}
+
+	@Test
+	void rolePermissionMatrixDeniesEveryUnauthorizedEndpointCombination() throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		UserAccount doctor = users.findByEmailIgnoreCase("doctor@example.test").orElseThrow();
+		Map<Role, String> emails = Map.of(
+				Role.ROLE_ADMIN, "admin@example.test",
+				Role.ROLE_MEDICO, "doctor@example.test",
+				Role.ROLE_RECEPCAO, "reception@example.test",
+				Role.ROLE_PACIENTE, "patient@example.test");
+		String date = fixture.inicio().toLocalDate().toString();
+		List<AccessRoute> routes = List.of(
+				new AccessRoute("GET", "/api/v1/pacientes", null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)),
+				new AccessRoute("GET", "/api/v1/pacientes/me", null, Set.of(Role.ROLE_PACIENTE)),
+				new AccessRoute("GET", "/api/v1/pacientes/" + fixture.pacienteId(), null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/pacientes",
+						patientBody("935.411.347-80", "1990-05-12", true, null, null),
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("PUT", "/api/v1/pacientes/" + fixture.pacienteId(),
+						patientUpdateBody("529.982.247-25", "1990-05-12", null, null),
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/pacientes/" + fixture.pacienteId() + "/consentimento",
+						"{\"aceito\":true}", Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/pacientes/me/consentimento",
+						"{\"aceito\":true}", Set.of(Role.ROLE_PACIENTE)),
+				new AccessRoute("DELETE", "/api/v1/pacientes/" + fixture.pacienteId(), null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("GET", "/api/v1/auditoria/pacientes", null, Set.of(Role.ROLE_ADMIN)),
+				new AccessRoute("GET", "/api/v1/medicos", null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/medicos",
+						"""
+						{"usuarioId":%d,"crm":"CRM-MATRIX","especialidade":"Clínica Médica",
+						 "valorConsulta":200.00,"percentualRepasse":70.00}
+						""".formatted(doctor.getId()), Set.of(Role.ROLE_ADMIN)),
+				new AccessRoute("PUT", "/api/v1/medicos/" + fixture.medicoId() + "/disponibilidade",
+						"{\"horarios\":[]}", Set.of(Role.ROLE_ADMIN)),
+				new AccessRoute("GET", "/api/v1/medicos/" + fixture.medicoId()
+						+ "/disponibilidade?data=" + date, null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)),
+				new AccessRoute("GET", "/api/v1/consultas?inicio=" + date + "&fim=" + date, null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO, Role.ROLE_PACIENTE)),
+				new AccessRoute("POST", "/api/v1/consultas", appointmentBody(fixture, fixture.inicio()),
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/consultas/1/cancelamento",
+						"{\"justificativa\":\"Teste de permissão\"}",
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO, Role.ROLE_PACIENTE)),
+				new AccessRoute("PATCH", "/api/v1/consultas/1/status",
+						"{\"status\":\"CONFIRMADA\"}",
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/prontuarios",
+						"""
+						{"consultaId":1,"queixaPrincipal":"Dor","anamnese":"Anamnese",
+						 "condutaMedica":"Retorno"}
+						""", Set.of(Role.ROLE_MEDICO)),
+				new AccessRoute("GET", "/api/v1/prontuarios", null,
+						Set.of(Role.ROLE_MEDICO, Role.ROLE_PACIENTE)),
+				new AccessRoute("GET", "/api/v1/prontuarios/1", null,
+						Set.of(Role.ROLE_MEDICO, Role.ROLE_PACIENTE)),
+				new AccessRoute("GET", "/api/v1/prontuarios/consulta/1", null,
+						Set.of(Role.ROLE_MEDICO, Role.ROLE_PACIENTE)),
+				new AccessRoute("POST", "/api/v1/prontuarios/1/adendos", "{\"texto\":\"Complemento\"}",
+						Set.of(Role.ROLE_MEDICO)),
+				new AccessRoute("POST", "/api/v1/prontuarios/1/prescricoes",
+						"{\"medicamento\":\"Medicamento\",\"instrucoes\":\"Instruções\"}",
+						Set.of(Role.ROLE_MEDICO)),
+				new AccessRoute("POST", "/api/v1/prontuarios/1/exames",
+						"{\"exame\":\"Hemograma\",\"indicacao\":\"Avaliação\"}",
+						Set.of(Role.ROLE_MEDICO)),
+				new AccessRoute("GET", "/api/v1/financeiro/caixa?data=" + date, null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/financeiro/pagamentos",
+						"{\"consultaId\":1,\"formaPagamento\":\"PIX\",\"valor\":10.00}",
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_RECEPCAO)),
+				new AccessRoute("GET", "/api/v1/financeiro/repasses?inicio=" + date + "&fim=" + date, null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO)),
+				new AccessRoute("GET", "/api/v1/dashboard?data=" + date, null,
+						Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)),
+				new AccessRoute("POST", "/api/v1/admin/users",
+						"""
+						{"name":"Usuário Matriz","email":"matrix@example.test","cpf":"935.411.347-80",
+						 "password":"senha-segura-123","role":"ROLE_RECEPCAO"}
+						""", Set.of(Role.ROLE_ADMIN)));
+
+		for (AccessRoute route : routes) {
+			for (Role role : Role.values()) {
+				boolean allowed = route.allowedRoles().contains(role);
+				String path = route.method().equals("DELETE") && allowed
+						? "/api/v1/pacientes/999999999"
+						: route.path();
+				MockHttpServletRequestBuilder request = switch (route.method()) {
+					case "GET" -> get(path);
+					case "POST" -> post(path).with(csrf());
+					case "PUT" -> put(path).with(csrf());
+					case "PATCH" -> patch(path).with(csrf());
+					case "DELETE" -> delete(path).with(csrf());
+					default -> throw new IllegalArgumentException("Unsupported HTTP method: " + route.method());
+				};
+				request.with(actor(emails.get(role), role));
+				if (!route.method().equals("GET") && !route.method().equals("DELETE")) {
+					request.contentType(MediaType.APPLICATION_JSON)
+							.content(allowed ? "{}" : route.body());
+				}
+				int actualStatus = mockMvc.perform(request).andReturn().getResponse().getStatus();
+				if (allowed) {
+					org.assertj.core.api.Assertions.assertThat(actualStatus)
+							.as("%s %s should be authorized for %s", route.method(), route.path(), role)
+							.isNotIn(401, 403);
+				} else {
+					org.assertj.core.api.Assertions.assertThat(actualStatus)
+							.as("%s %s should be forbidden for %s", route.method(), route.path(), role)
+							.isEqualTo(403);
+				}
+			}
+
+			for (Role role : Set.of(Role.ROLE_ADMIN, Role.ROLE_MEDICO, Role.ROLE_RECEPCAO)) {
+				mockMvc.perform(get("/api/v1/pacientes").with(actor(emails.get(role), role)))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.totalElements").value(1));
+			}
+			mockMvc.perform(get("/api/v1/prontuarios/999999999")
+							.with(actor(emails.get(Role.ROLE_MEDICO), Role.ROLE_MEDICO)))
+					.andExpect(status().isNotFound())
+					.andExpect(jsonPath("$.detail").value("Prontuário não encontrado."));
+		}
+	}
+
+	@Test
+	void patientCanOnlyListAndCancelTheirOwnAppointments() throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		long otherPatientId = createPatient("935.411.347-80");
+		createActor("other-patient@example.test", "555.666.777-88", Role.ROLE_PACIENTE);
+		jdbcTemplate.update("UPDATE tb_usuarios SET paciente_id = ? WHERE email = ?",
+				otherPatientId, "other-patient@example.test");
+		var receptionist = actor("reception@example.test", Role.ROLE_RECEPCAO);
+
+		String ownResponse = mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long ownAppointmentId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(ownResponse).get("id").asLong();
+		String otherBody = """
+				{"pacienteId":%d,"medicoId":%d,"inicio":"%s","modalidade":"PARTICULAR"}
+				""".formatted(otherPatientId, fixture.medicoId(), fixture.inicio().plusMinutes(30));
+		String otherResponse = mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON).content(otherBody))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long otherAppointmentId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(otherResponse).get("id").asLong();
+
+		mockMvc.perform(get("/api/v1/consultas")
+						.param("inicio", fixture.inicio().toLocalDate().toString())
+						.param("fim", fixture.inicio().toLocalDate().toString())
+						.with(actor("patient@example.test", Role.ROLE_PACIENTE)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(1))
+				.andExpect(jsonPath("$[0].pacienteId").value(fixture.pacienteId()));
+
+		mockMvc.perform(post("/api/v1/consultas/{appointmentId}/cancelamento", otherAppointmentId)
+						.with(csrf()).with(actor("patient@example.test", Role.ROLE_PACIENTE))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"justificativa\":\"Não pertence ao paciente\"}"))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(post("/api/v1/consultas/{appointmentId}/cancelamento", ownAppointmentId)
+						.with(csrf()).with(actor("patient@example.test", Role.ROLE_PACIENTE))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"justificativa\":\"Cancelamento solicitado\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("CANCELADA"));
+	}
+
+	@Test
+	void doctorsOnlySeeTheirOwnAppointmentsAndAvailability() throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		UserAccount secondDoctor = createActor("second-doctor@example.test", "555.666.777-88", Role.ROLE_MEDICO);
+		var admin = actor("admin@example.test", Role.ROLE_ADMIN);
+		String profileResponse = mockMvc.perform(post("/api/v1/medicos")
+						.with(csrf()).with(admin)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"usuarioId":%d,"crm":"CRM-SECOND","especialidade":"Pediatria",
+								 "valorConsulta":200.00,"percentualRepasse":70.00}
+								""".formatted(secondDoctor.getId())))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+		long secondDoctorId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(profileResponse).get("id").asLong();
+		mockMvc.perform(put("/api/v1/medicos/{doctorId}/disponibilidade", secondDoctorId)
+						.with(csrf()).with(admin)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"horarios":[{"diaSemana":%d,"horaInicio":"08:00","horaFim":"12:00"}]}
+								""".formatted(fixture.inicio().getDayOfWeek().getValue())))
+				.andExpect(status().isNoContent());
+
+		for (long doctorId : new long[] {fixture.medicoId(), secondDoctorId}) {
+			String body = """
+					{"pacienteId":%d,"medicoId":%d,"inicio":"%s","modalidade":"CONVENIO"}
+					""".formatted(fixture.pacienteId(), doctorId, fixture.inicio());
+			mockMvc.perform(post("/api/v1/consultas")
+							.with(csrf()).with(actor("reception@example.test", Role.ROLE_RECEPCAO))
+							.contentType(MediaType.APPLICATION_JSON).content(body))
+					.andExpect(status().isCreated());
+		}
+
+		mockMvc.perform(get("/api/v1/consultas")
+						.param("inicio", fixture.inicio().toLocalDate().toString())
+						.param("fim", fixture.inicio().toLocalDate().toString())
+						.with(actor("doctor@example.test", Role.ROLE_MEDICO)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(1))
+				.andExpect(jsonPath("$[0].medicoId").value(fixture.medicoId()));
+		mockMvc.perform(get("/api/v1/consultas")
+						.param("inicio", fixture.inicio().toLocalDate().toString())
+						.param("fim", fixture.inicio().toLocalDate().toString())
+						.with(actor("reception@example.test", Role.ROLE_RECEPCAO)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(2));
+		mockMvc.perform(get("/api/v1/medicos/{doctorId}/disponibilidade", secondDoctorId)
+						.param("data", fixture.inicio().toLocalDate().toString())
+						.with(actor("doctor@example.test", Role.ROLE_MEDICO)))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(get("/api/v1/medicos/{doctorId}/disponibilidade", fixture.medicoId())
+						.param("data", fixture.inicio().toLocalDate().toString())
+						.with(actor("doctor@example.test", Role.ROLE_MEDICO)))
+				.andExpect(status().isOk());
+	}
+
+	@Test
+	void cancellationWithinTwoHoursIsMarkedLateAndCannotBeRepeated() throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		var receptionist = user("reception@example.test")
+				.authorities(new SimpleGrantedAuthority(Role.ROLE_RECEPCAO.name()));
+		String created = mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long appointmentId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(created).get("id").asLong();
+
+		jdbcTemplate.update("""
+				UPDATE tb_consultas
+				SET data_hora_inicio = ?, data_hora_fim = ?
+				WHERE id = ?
+				""", java.time.OffsetDateTime.now().plusMinutes(90),
+				java.time.OffsetDateTime.now().plusMinutes(120), appointmentId);
+
+		mockMvc.perform(post("/api/v1/consultas/{appointmentId}/cancelamento", appointmentId)
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"justificativa\":\"Solicitação do paciente\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("CANCELADA"))
+				.andExpect(jsonPath("$.cancelamentoTardio").value(true))
+				.andExpect(jsonPath("$.justificativaCancelamento").value("Solicitação do paciente"));
+
+		mockMvc.perform(post("/api/v1/consultas/{appointmentId}/cancelamento", appointmentId)
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"justificativa\":\"Cancelamento repetido\"}"))
+				.andExpect(status().isConflict());
+	}
+
+	@Test
+	void finalizedClinicalRecordIsEncryptedRestrictedAndSupportsAddendaWhileDebtBlocksBookings()
+			throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		var receptionist = user("reception@example.test")
+				.authorities(new SimpleGrantedAuthority(Role.ROLE_RECEPCAO.name()));
+		var doctor = user("doctor@example.test")
+				.authorities(new SimpleGrantedAuthority(Role.ROLE_MEDICO.name()));
+		String created = mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long appointmentId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(created).get("id").asLong();
+		jdbcTemplate.update("""
+				UPDATE tb_consultas
+				SET data_hora_inicio = ?, data_hora_fim = ?, status = 'CONFIRMADA'
+				WHERE id = ?
+				""", java.time.OffsetDateTime.now().minusHours(1),
+				java.time.OffsetDateTime.now().minusMinutes(30), appointmentId);
+
+		String recordResponse = mockMvc.perform(post("/api/v1/prontuarios")
+						.with(csrf()).with(doctor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"consultaId":%d,"queixaPrincipal":"dor persistente",
+								 "anamnese":"anamnese confidencial","exameFisico":"exame clínico",
+								 "diagnosticoCid10":"R51","condutaMedica":"retorno em 30 dias"}
+								""".formatted(appointmentId)))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.finalizado").value(true))
+				.andExpect(jsonPath("$.anamnese").value("anamnese confidencial"))
+				.andReturn().getResponse().getContentAsString();
+		long recordId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(recordResponse).get("id").asLong();
+		String encryptedAnamnesis = jdbcTemplate.queryForObject(
+				"SELECT anamnese_cifrada FROM tb_prontuarios WHERE id = ?", String.class, recordId);
+		org.assertj.core.api.Assertions.assertThat(encryptedAnamnesis)
+				.doesNotContain("anamnese confidencial");
+
+		mockMvc.perform(post("/api/v1/prontuarios/{recordId}/adendos", recordId)
+						.with(csrf()).with(doctor)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"texto\":\"Correção complementar\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.titulo").value("Correção complementar"));
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT anamnese_cifrada FROM tb_prontuarios WHERE id = ?", String.class, recordId))
+				.isEqualTo(encryptedAnamnesis);
+
+		createActor("other-doctor@example.test", "444.555.666-77", Role.ROLE_MEDICO);
+		mockMvc.perform(get("/api/v1/prontuarios/{recordId}", recordId)
+						.with(user("other-doctor@example.test")
+								.authorities(new SimpleGrantedAuthority(Role.ROLE_MEDICO.name()))))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(get("/api/v1/prontuarios/{recordId}", recordId)
+						.with(actor("patient@example.test", Role.ROLE_PACIENTE)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.id").value(recordId));
+
+		createActor("other-patient@example.test", "555.666.777-88", Role.ROLE_PACIENTE);
+		long otherPatientId = createPatient("935.411.347-80");
+		jdbcTemplate.update("UPDATE tb_usuarios SET paciente_id = ? WHERE email = ?",
+				otherPatientId, "other-patient@example.test");
+		mockMvc.perform(get("/api/v1/prontuarios/{recordId}", recordId)
+						.with(actor("other-patient@example.test", Role.ROLE_PACIENTE)))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/api/v1/financeiro/pagamentos")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"consultaId":%d,"formaPagamento":"CONVENIO","valor":50.00}
+								""".formatted(appointmentId)))
+				.andExpect(status().isBadRequest());
+		mockMvc.perform(post("/api/v1/financeiro/pagamentos")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"consultaId":%d,"formaPagamento":"PIX","valor":201.00}
+								""".formatted(appointmentId)))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.detail").value("O valor excede o saldo pendente da consulta."));
+		mockMvc.perform(post("/api/v1/financeiro/pagamentos")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"consultaId":%d,"formaPagamento":"PIX","valor":50.00}
+								""".formatted(appointmentId)))
+				.andExpect(status().isCreated());
+
+		var nextAppointment = fixture.inicio().plusDays(7);
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, nextAppointment)))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.detail").value(
+						"Há uma consulta particular pendente de pagamento para este paciente."));
+
+		mockMvc.perform(post("/api/v1/financeiro/pagamentos")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"consultaId":%d,"formaPagamento":"PIX","valor":150.00}
+								""".formatted(appointmentId)))
+				.andExpect(status().isCreated());
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, nextAppointment)))
+				.andExpect(status().isCreated());
+	}
+
+	private ClinicFixture createClinicFixture(boolean consent) throws Exception {
+		createActor("admin@example.test", "111.222.333-44", Role.ROLE_ADMIN);
+		createActor("reception@example.test", "222.333.444-55", Role.ROLE_RECEPCAO);
+		UserAccount doctor = createActor("doctor@example.test", "333.444.555-66", Role.ROLE_MEDICO);
+		createActor("patient@example.test", "666.777.888-99", Role.ROLE_PACIENTE);
+		var admin = user("admin@example.test")
+				.authorities(new SimpleGrantedAuthority(Role.ROLE_ADMIN.name()));
+		String doctorProfile = mockMvc.perform(post("/api/v1/medicos")
+						.with(csrf()).with(admin)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"usuarioId":%d,"crm":"CRM-12345","especialidade":"Clínica Médica",
+								 "valorConsulta":200.00,"percentualRepasse":70.00}
+								""".formatted(doctor.getId())))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+		long doctorId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(doctorProfile).get("id").asLong();
+
+		java.time.ZoneId zone = java.time.ZoneId.of("America/Sao_Paulo");
+		java.time.OffsetDateTime start = java.time.LocalDate.now(zone).plusDays(2)
+				.atTime(9, 0).atZone(zone).toOffsetDateTime();
+		mockMvc.perform(put("/api/v1/medicos/{doctorId}/disponibilidade", doctorId)
+						.with(csrf()).with(admin)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"horarios":[{"diaSemana":%d,"horaInicio":"08:00","horaFim":"12:00"}]}
+								""".formatted(start.getDayOfWeek().getValue())))
+				.andExpect(status().isNoContent());
+
+		String patientResponse = mockMvc.perform(post("/api/v1/pacientes")
+						.with(csrf())
+						.with(user("reception@example.test")
+								.authorities(new SimpleGrantedAuthority(Role.ROLE_RECEPCAO.name())))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(patientBody("529.982.247-25", "1990-05-12", consent, null, null)))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long patientId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(patientResponse).get("id").asLong();
+		jdbcTemplate.update("UPDATE tb_usuarios SET paciente_id = ? WHERE email = ?",
+				patientId, "patient@example.test");
+		return new ClinicFixture(patientId, doctorId, start);
+	}
+
+	private long createPatient(String cpf) throws Exception {
+		String response = mockMvc.perform(post("/api/v1/pacientes")
+						.with(csrf()).with(actor("reception@example.test", Role.ROLE_RECEPCAO))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(patientBody(cpf, "1990-05-12", true, null, null)))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		return com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
+				.readTree(response).get("id").asLong();
+	}
+
+	private static org.springframework.test.web.servlet.request.RequestPostProcessor actor(String email, Role role) {
+		return user(email).authorities(new SimpleGrantedAuthority(role.name()));
+	}
+
+	private record AccessRoute(String method, String path, String body, Set<Role> allowedRoles) {
+	}
+
+	private static String appointmentBody(ClinicFixture fixture, java.time.OffsetDateTime start) {
+		return """
+				{"pacienteId":%d,"medicoId":%d,"inicio":"%s","modalidade":"PARTICULAR"}
+				""".formatted(fixture.pacienteId(), fixture.medicoId(), start);
+	}
+
+	private record ClinicFixture(long pacienteId, long medicoId, java.time.OffsetDateTime inicio) {
+	}
 
 	private UserAccount createUser(Role role, boolean requiresTwoFactor) {
 		return createUser(role, requiresTwoFactor, "123.456.789-00");

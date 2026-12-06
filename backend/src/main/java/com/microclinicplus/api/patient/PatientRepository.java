@@ -16,7 +16,7 @@ public interface PatientRepository extends JpaRepository<Patient, Long> {
     @Query("""
             SELECT patient FROM Patient patient
             WHERE (:active IS NULL OR patient.ativo = :active)
-              AND (:term IS NULL
+              AND (:term = ''
                    OR LOWER(patient.nome) LIKE LOWER(CONCAT('%', :term, '%'))
                    OR patient.cpf LIKE CONCAT('%', :term, '%')
                    OR LOWER(patient.email) LIKE LOWER(CONCAT('%', :term, '%')))
