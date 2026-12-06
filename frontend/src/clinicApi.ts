@@ -1,6 +1,6 @@
 import type { Role } from './App'
+import { apiErrorFromResponse, apiFetch, ApiRequestError } from './apiErrors'
 
-export type ApiProblem = { detail?: string; title?: string; status?: number }
 export type ApiPage<T> = { content: T[]; totalElements: number; totalPages: number; number: number }
 export type ApiUser = { name: string; role: Role }
 export type Address = {
@@ -98,47 +98,70 @@ export type ClinicalDocument = {
   adendos: ClinicalItem[]
 }
 
-export class ClinicApiError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
+export { ApiRequestError as ClinicApiError }
 
 let currentAccessToken: string | null = null
-let refreshRequest: Promise<string> | null = null
+let sessionGeneration = 0
+let refreshRequest: { generation: number; promise: Promise<string> } | null = null
+let onSessionExpired: (() => void) | null = null
 
 export function setCurrentAccessToken(accessToken: string | null) {
+  if (currentAccessToken !== accessToken) {
+    sessionGeneration += 1
+    refreshRequest = null
+  }
   currentAccessToken = accessToken
 }
 
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  onSessionExpired = handler
+}
+
+function expireSession(rejectedToken: string) {
+  if (currentAccessToken !== rejectedToken) return
+  setCurrentAccessToken(null)
+  onSessionExpired?.()
+}
+
 async function csrfToken() {
-  const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
-  if (!response.ok) throw new ClinicApiError('Não foi possível iniciar uma sessão segura.', response.status)
+  const response = await apiFetch('/api/v1/auth/csrf', { credentials: 'include' })
+  if (!response.ok) throw await apiErrorFromResponse(response, 'session')
   const cookie = document.cookie.split('; ').find((value) => value.startsWith('XSRF-TOKEN='))
-  if (!cookie) throw new ClinicApiError('Token CSRF ausente; atualize a página e tente novamente.', 403)
+  if (!cookie) throw new ApiRequestError('A sessão segura expirou. Atualize a página e tente novamente.', 403)
   return decodeURIComponent(cookie.slice('XSRF-TOKEN='.length))
 }
 
-async function refreshAccessToken() {
-  if (!refreshRequest) {
-    refreshRequest = (async () => {
-      const token = await csrfToken()
-      const response = await fetch('/api/v1/auth/refresh', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'X-XSRF-TOKEN': token },
-      })
-      if (!response.ok) throw new ClinicApiError('Sua sessão expirou. Entre novamente.', response.status)
-      const session = (await response.json()) as { accessToken?: string }
-      if (!session.accessToken) throw new ClinicApiError('A resposta de renovação da sessão está incompleta.', 401)
-      currentAccessToken = session.accessToken
-      return session.accessToken
-    })().finally(() => { refreshRequest = null })
+async function refreshAccessToken(rejectedToken: string) {
+  if (currentAccessToken && currentAccessToken !== rejectedToken) {
+    return currentAccessToken
   }
-  return refreshRequest
+
+  const generation = sessionGeneration
+  if (refreshRequest?.generation === generation) return refreshRequest.promise
+
+  const promise = (async () => {
+    const token = await csrfToken()
+    const response = await apiFetch('/api/v1/auth/refresh', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-XSRF-TOKEN': token },
+    })
+    if (!response.ok) throw await apiErrorFromResponse(response, 'session')
+    const session = (await response.json()) as { accessToken?: string }
+    if (!session.accessToken) throw new ApiRequestError('A resposta de renovação da sessão está incompleta. Entre novamente.', 401)
+    if (generation !== sessionGeneration) {
+      if (currentAccessToken) return currentAccessToken
+      throw new ApiRequestError('A sessão foi encerrada. Entre novamente para continuar.', 401)
+    }
+    currentAccessToken = session.accessToken
+    return session.accessToken
+  })()
+  refreshRequest = { generation, promise }
+  try {
+    return await promise
+  } finally {
+    if (refreshRequest?.promise === promise) refreshRequest = null
+  }
 }
 
 export async function clinicApi<T>(
@@ -151,26 +174,32 @@ export async function clinicApi<T>(
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   if (method !== 'GET' && method !== 'HEAD') headers['X-XSRF-TOKEN'] = await csrfToken()
 
-  const send = (token: string) => fetch(path, {
+  const send = (token: string) => apiFetch(path, {
     method,
     credentials: 'include',
     headers: { ...headers, Authorization: `Bearer ${token}` },
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   })
-  let response = await send(currentAccessToken ?? accessToken)
+  const requestToken = currentAccessToken ?? accessToken
+  let response = await send(requestToken)
   if (response.status === 401) {
-    response = await send(await refreshAccessToken())
-  }
-  if (!response.ok) {
-    let message = `Não foi possível concluir a solicitação (HTTP ${response.status}).`
+    let retryToken: string
     try {
-      const problem = (await response.json()) as ApiProblem
-      message = problem.detail ?? problem.title ?? message
-    } catch {
-      // Some proxies may return a non-JSON error body.
+      retryToken = currentAccessToken && currentAccessToken !== requestToken
+        ? currentAccessToken
+        : await refreshAccessToken(requestToken)
+    } catch (error) {
+      const latestToken = currentAccessToken
+      if (!latestToken || latestToken === requestToken) {
+        expireSession(requestToken)
+        throw error
+      }
+      retryToken = latestToken
     }
-    throw new ClinicApiError(message, response.status)
+    response = await send(retryToken)
+    if (response.status === 401) expireSession(retryToken)
   }
+  if (!response.ok) throw await apiErrorFromResponse(response)
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }

@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { ClinicWorkspace } from './ClinicWorkspace'
-import { setCurrentAccessToken } from './clinicApi'
+import { setCurrentAccessToken, setSessionExpiredHandler } from './clinicApi'
+import { apiErrorFromResponse, apiFetch, ApiRequestError } from './apiErrors'
 import './login.css'
 
 type IconName = 'shield' | 'lock' | 'medical' | 'clipboard' | 'settings' | 'mail' | 'eye' | 'eyeOff' | 'arrow' | 'help'
@@ -14,19 +15,9 @@ type AuthResponse = {
   name: string | null
 }
 type AuthUser = { name: string; role: Role }
-type ApiProblem = { detail?: string; title?: string }
 type AuthStep = 'credentials' | 'two-factor' | 'authenticated'
 
 let sessionRestore: Promise<AuthResponse> | null = null
-
-class ApiError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
 
 function Icon({ name }: { name: IconName }) {
   const paths: Record<IconName, ReactNode> = {
@@ -98,22 +89,22 @@ function Icon({ name }: { name: IconName }) {
 }
 
 async function getCsrfToken() {
-  const response = await fetch('/api/v1/auth/csrf', { credentials: 'include' })
+  const response = await apiFetch('/api/v1/auth/csrf', { credentials: 'include' })
   if (!response.ok) {
-    throw new ApiError('Não foi possível iniciar uma sessão segura. Tente novamente.', response.status)
+    throw await apiErrorFromResponse(response, 'session')
   }
   const csrfCookie = document.cookie
     .split('; ')
     .find((cookie) => cookie.startsWith('XSRF-TOKEN='))
   if (!csrfCookie) {
-    throw new ApiError('Não foi possível iniciar uma sessão segura. Tente novamente.', response.status)
+    throw new ApiRequestError('A sessão segura expirou. Atualize a página e tente novamente.', 403)
   }
   return decodeURIComponent(csrfCookie.slice('XSRF-TOKEN='.length))
 }
 
 async function postAuth<T>(path: string, body?: unknown): Promise<T> {
   const csrfToken = await getCsrfToken()
-  const response = await fetch(`/api/v1/auth/${path}`, {
+  const response = await apiFetch(`/api/v1/auth/${path}`, {
     method: 'POST',
     credentials: 'include',
     headers: {
@@ -124,30 +115,8 @@ async function postAuth<T>(path: string, body?: unknown): Promise<T> {
   })
 
   if (!response.ok) {
-    const contentType = response.headers.get('content-type') ?? ''
-    let detail = ''
-    if (contentType.includes('json')) {
-      try {
-        const problem = (await response.json()) as ApiProblem
-        detail = problem.detail ?? problem.title ?? ''
-      } catch {
-        detail = ''
-      }
-    } else {
-      const responseText = await response.text()
-      if (responseText.trim() && !responseText.trimStart().startsWith('<')) {
-        detail = responseText.trim()
-      }
-    }
-
-    if (!detail && response.status === 403) {
-      detail = 'Solicitação bloqueada (HTTP 403). Atualize a página e tente novamente.'
-    } else if (!detail && response.status === 429) {
-      detail = 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
-    } else if (!detail) {
-      detail = `Não foi possível concluir a solicitação (HTTP ${response.status}). Tente novamente.`
-    }
-    throw new ApiError(detail, response.status)
+    const context = path === 'login' || path === '2fa/verify' ? 'login' : 'session'
+    throw await apiErrorFromResponse(response, context)
   }
 
   if (response.status === 204) return undefined as T
@@ -178,16 +147,25 @@ function App() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [accessToken, setAccessToken] = useState<string | null>(null)
+  const manualAuthenticationStarted = useRef(false)
 
   useEffect(() => {
     let cancelled = false
+    setSessionExpiredHandler(() => {
+      setCurrentAccessToken(null)
+      setAccessToken(null)
+      setUser(null)
+      setChallengeToken(null)
+      setStep('credentials')
+      setMessage('Sua sessão expirou. Entre novamente para continuar.')
+    })
 
     async function restoreSession() {
       try {
         const session = await requestSessionRestore()
-        if (!cancelled) finishAuthentication(session)
+        if (!cancelled && !manualAuthenticationStarted.current) finishAuthentication(session)
       } catch (error) {
-        if (!cancelled && (!(error instanceof ApiError) || error.status !== 401)) {
+        if (!cancelled && (!(error instanceof ApiRequestError) || error.status !== 401)) {
           setMessage(error instanceof Error ? error.message : 'Não foi possível verificar sua sessão.')
         }
       }
@@ -206,6 +184,7 @@ function App() {
     void restoreSession()
     return () => {
       cancelled = true
+      setSessionExpiredHandler(null)
     }
   }, [])
 
@@ -262,6 +241,7 @@ function App() {
     }
 
     setIsSubmitting(true)
+    if (step === 'credentials') manualAuthenticationStarted.current = true
     try {
       if (step === 'credentials') {
         const data = new FormData(event.currentTarget)

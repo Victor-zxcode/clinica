@@ -1,3 +1,32 @@
+html {
+  scrollbar-color: #b7dff3 #edf7fc;
+  scrollbar-width: thin;
+}
+
+html::-webkit-scrollbar,
+.clinic-shell *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html::-webkit-scrollbar-track,
+.clinic-shell *::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: #edf7fc;
+}
+
+html::-webkit-scrollbar-thumb,
+.clinic-shell *::-webkit-scrollbar-thumb {
+  border: 2px solid #edf7fc;
+  border-radius: 999px;
+  background: #b7dff3;
+}
+
+html::-webkit-scrollbar-thumb:hover,
+.clinic-shell *::-webkit-scrollbar-thumb:hover {
+  background: #8bc8e8;
+}
+
 .clinic-shell {
   --clinic-primary: #006398;
   --clinic-blue: #0284c7;
@@ -537,6 +566,76 @@
   font-size: 11px;
 }
 
+.clinic-patient-table th:last-child {
+  min-width: 220px;
+}
+
+.clinic-patient-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.clinic-patient-actions .clinic-table-action {
+  min-height: 28px;
+  padding: 4px 2px;
+}
+
+.clinic-search-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 30px 16px;
+  text-align: center;
+}
+
+.clinic-search-empty strong {
+  color: var(--clinic-text);
+  font-size: 14px;
+}
+
+.clinic-search-empty span {
+  max-width: 480px;
+  color: var(--clinic-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.clinic-search-empty .clinic-text-action {
+  margin-top: 5px;
+}
+
+.clinic-loading {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 13px;
+  border: 1px solid #d5eaf5;
+  border-radius: 9px;
+  background: #fff;
+  color: var(--clinic-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.clinic-spinner {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+  border: 2px solid #d7edf7;
+  border-top-color: var(--clinic-blue);
+  border-right-color: var(--clinic-cyan);
+  border-radius: 50%;
+  animation: clinic-spin 750ms linear infinite;
+}
+
+@keyframes clinic-spin {
+  to { transform: rotate(360deg); }
+}
+
 .clinic-mono {
   font-family: "Spline Sans Mono", Consolas, monospace;
   font-variant-numeric: tabular-nums;
@@ -571,6 +670,17 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
+}
+
+.clinic-patient-search {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.clinic-search-button {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12px;
 }
 
 .clinic-shell label {
@@ -710,6 +820,8 @@
   place-items: center;
   padding: 20px;
   background: rgb(15 23 42 / 42%);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 
 .clinic-modal {
@@ -721,6 +833,43 @@
   border-radius: 16px;
   background: #fff;
   box-shadow: 0 18px 50px rgb(15 23 42 / 18%);
+}
+
+.clinic-patient-form {
+  width: min(100%, 760px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.clinic-confirm-modal > p {
+  margin: 0;
+  color: var(--clinic-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.clinic-danger-button {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 15px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--clinic-red);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.clinic-danger-button:hover {
+  background: #b91c1c;
+}
+
+.clinic-danger-button:focus-visible {
+  outline: 3px solid #fca5a5;
+  outline-offset: 2px;
 }
 
 .clinic-modal .clinic-panel-heading {
@@ -1081,6 +1230,10 @@
   .clinic-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .clinic-patient-search {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 }
 
 @media (max-width: 760px) {
@@ -1249,6 +1402,10 @@
     grid-column: auto;
   }
 
+  .clinic-patient-search {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
   .clinic-page-heading h1 {
     font-size: 22px;
   }
@@ -1266,7 +1423,12 @@
   .clinic-sidebar,
   .clinic-nav-item,
   .clinic-primary-button,
-  .clinic-secondary-button {
+  .clinic-secondary-button,
+  .clinic-spinner {
     transition: none;
+  }
+
+  .clinic-spinner {
+    animation: none;
   }
 }

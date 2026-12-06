@@ -101,7 +101,9 @@ class MicroClinicplusApiApplicationTests {
 				.andExpect(jsonPath("$.role").value("ROLE_RECEPCAO"))
 				.andExpect(cookie().exists("refresh_token"))
 				.andExpect(header().string("Set-Cookie",
-						org.hamcrest.Matchers.containsString("HttpOnly")));
+						org.hamcrest.Matchers.allOf(
+								org.hamcrest.Matchers.containsString("HttpOnly"),
+								org.hamcrest.Matchers.containsString("SameSite=Strict"))));
 	}
 
 	@Test
@@ -115,6 +117,8 @@ class MicroClinicplusApiApplicationTests {
 				.andExpect(cookie().exists("XSRF-TOKEN"))
 				.andReturn()
 				.getResponse();
+		org.assertj.core.api.Assertions.assertThat(csrfResponse.getCookie("XSRF-TOKEN").getAttribute("SameSite"))
+				.isEqualTo("Strict");
 		String csrfToken = csrfResponse.getCookie("XSRF-TOKEN").getValue();
 
 		mockMvc.perform(post("/api/v1/auth/login")

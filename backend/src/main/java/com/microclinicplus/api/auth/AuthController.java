@@ -5,8 +5,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 
 import java.time.Duration;
+import java.util.Arrays;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
@@ -29,7 +31,14 @@ public class AuthController {
 
     public AuthController(
             AuthService authService,
-            @Value("${app.auth.secure-cookies:false}") boolean secureCookies) {
+            @Value("${app.auth.secure-cookies:false}") boolean secureCookies,
+            Environment environment) {
+        boolean productionProfile = Arrays.stream(environment.getActiveProfiles())
+                .anyMatch(profile -> profile.equals("prod") || profile.equals("production"));
+        if (productionProfile && !secureCookies) {
+            throw new IllegalStateException(
+                    "SECURE_COOKIES=true is required when the prod or production profile is active.");
+        }
         this.authService = authService;
         this.secureCookies = secureCookies;
     }
@@ -94,7 +103,7 @@ public class AuthController {
         ResponseCookie cookie = ResponseCookie.from(REFRESH_COOKIE, refreshToken)
                 .httpOnly(true)
                 .secure(secureCookies)
-                .sameSite("Lax")
+                .sameSite("Strict")
                 .path(REFRESH_COOKIE_PATH)
                 .maxAge(Duration.ofHours(8))
                 .build();
@@ -105,7 +114,7 @@ public class AuthController {
         ResponseCookie cookie = ResponseCookie.from(REFRESH_COOKIE, "")
                 .httpOnly(true)
                 .secure(secureCookies)
-                .sameSite("Lax")
+                .sameSite("Strict")
                 .path(REFRESH_COOKIE_PATH)
                 .maxAge(Duration.ZERO)
                 .build();

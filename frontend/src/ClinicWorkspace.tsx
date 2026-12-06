@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { Role } from './App'
 import {
   clinicApi,
@@ -197,6 +197,10 @@ function PageHeading({ title, description, action }: { title: string; descriptio
   return <div className="clinic-page-heading"><div><p className="clinic-eyebrow">MICRO-CLINICPLUS</p><h1>{title}</h1>{description && <p className="clinic-subtitle">{description}</p>}</div>{action}</div>
 }
 
+function LoadingIndicator({ label }: { label: string }) {
+  return <p className="clinic-loading" role="status"><span className="clinic-spinner" aria-hidden="true" />{label}</p>
+}
+
 function DashboardPage({
   role,
   navigate,
@@ -223,7 +227,7 @@ function DashboardPage({
     <PageHeading title="Visão Geral da Clínica" description="Acompanhe os indicadores e atendimentos do dia."
       action={<button className="clinic-primary-button" onClick={() => navigate('agenda')}><Icon name="plus" /> Novo Agendamento</button>} />
     {error && <p className="clinic-notice" role="alert">{error}</p>}
-    {loading && <p className="clinic-notice" role="status">Carregando indicadores da API...</p>}
+    {loading && <LoadingIndicator label="Carregando indicadores..." />}
     <div className="clinic-kpis">
       <Kpi label="Consultas Hoje" value={data?.consultasHoje.toString() ?? '—'} detail="Dados do servidor" icon="calendar" tone="blue" />
       <Kpi label="Taxa de Ocupação" value={data ? `${data.ocupacaoPercentual}%` : '—'} detail="Agenda configurada" icon="dashboard" tone="cyan" />
@@ -262,6 +266,9 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
   const [slots, setSlots] = useState<TimeSlot[]>([])
   const [appointments, setAppointments] = useState<Appointment[]>([])
   const [selectedSlot, setSelectedSlot] = useState<TimeSlot | null>(null)
+  const [cancellingAppointment, setCancellingAppointment] = useState<Appointment | null>(null)
+  const [cancelJustification, setCancelJustification] = useState('')
+  const [isCancelling, setIsCancelling] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(true)
@@ -319,18 +326,23 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
     }
   }
 
-  async function cancel(id: number) {
-    const justification = window.prompt('Informe a justificativa do cancelamento:')
-    if (!justification?.trim()) return
+  async function cancel() {
+    if (!cancellingAppointment || !cancelJustification.trim()) return
+    setIsCancelling(true)
+    setError('')
     try {
-      await clinicApi(`/api/v1/consultas/${id}/cancelamento`, accessToken, {
+      await clinicApi(`/api/v1/consultas/${cancellingAppointment.id}/cancelamento`, accessToken, {
         method: 'POST',
-        body: { justificativa: justification },
+        body: { justificativa: cancelJustification.trim() },
       })
       setNotice('Consulta cancelada.')
+      setCancellingAppointment(null)
+      setCancelJustification('')
       await loadSchedule()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível cancelar a consulta.')
+    } finally {
+      setIsCancelling(false)
     }
   }
 
@@ -345,14 +357,14 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
       <label>Data<input type="date" value={date} onChange={(event) => { setLoading(true); setError(''); setDate(event.target.value) }} /></label>
       {role === 'ROLE_PACIENTE' && <button className="clinic-secondary-button" onClick={() => { setLoading(true); void loadSchedule() }}>Atualizar</button>}
     </section>
-    {error && <p className="clinic-notice" role="alert">{error}</p>}
+    {error && !cancellingAppointment && <p className="clinic-notice" role="alert">{error}</p>}
     {notice && <p className="clinic-notice" role="status">{notice}</p>}
-    {loading && <p className="clinic-notice" role="status">Carregando agenda da API...</p>}
+    {loading && <LoadingIndicator label="Carregando agenda..." />}
     {role === 'ROLE_PACIENTE' ? <section className="clinic-panel"><div className="clinic-panel-heading"><div><h2>Agendamentos</h2></div></div>
       <div className="clinic-table-wrap"><table className="clinic-table"><thead><tr><th>Data e hora</th><th>Médico</th><th>Modalidade</th><th>Status</th><th /></tr></thead>
         <tbody>{appointments.map((item) => <tr key={item.id}><td>{formatDateTime(item.inicio)}</td><td>{item.medicoNome}</td><td>{item.modalidade}</td>
           <td><span className={`clinic-status ${item.status.toLowerCase()}`}>{item.status}</span></td>
-          <td>{['AGENDADA', 'CONFIRMADA'].includes(item.status) && <button className="clinic-table-action" onClick={() => void cancel(item.id)}>Cancelar</button>}</td>
+          <td>{['AGENDADA', 'CONFIRMADA'].includes(item.status) && <button className="clinic-table-action" onClick={() => { setError(''); setCancellingAppointment(item) }}>Cancelar</button>}</td>
         </tr>)}</tbody></table></div>
       {appointments.length === 0 && !loading && <p className="clinic-empty-message">Não há consultas nesta data.</p>}
     </section> : <section className="clinic-panel">
@@ -365,7 +377,7 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
         {slot.consulta && role !== 'ROLE_MEDICO' && slot.consulta.status === 'AGENDADA'
           && <button className="clinic-table-action" onClick={() => void changeStatus(slot.consulta!.id, 'CONFIRMADA')}>Confirmar</button>}
         {slot.consulta && ['AGENDADA', 'CONFIRMADA'].includes(slot.consulta.status)
-          && role !== 'ROLE_MEDICO' && <button className="clinic-table-action" onClick={() => void cancel(slot.consulta!.id)}>Cancelar</button>}
+          && role !== 'ROLE_MEDICO' && <button className="clinic-table-action" onClick={() => { setError(''); setCancellingAppointment(slot.consulta!) }}>Cancelar</button>}
       </div>)}
       {!loading && slots.length === 0 && <p className="clinic-empty-message">Não há horários configurados para este médico e dia.</p>}
     </section>}
@@ -376,6 +388,17 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
       close={() => setSelectedSlot(null)}
       onCreated={() => { setSelectedSlot(null); void loadSchedule(); setNotice('Consulta agendada.') }}
     />}
+    {cancellingAppointment && <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !isCancelling) setCancellingAppointment(null) }}>
+      <form className="clinic-modal" role="dialog" aria-modal="true" aria-labelledby="cancel-appointment-title" onSubmit={(event) => { event.preventDefault(); void cancel() }}>
+        <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">AGENDA</p><h2 id="cancel-appointment-title">Cancelar consulta</h2></div>
+          <button className="clinic-icon-button" type="button" aria-label="Fechar" disabled={isCancelling} onClick={() => setCancellingAppointment(null)}><Icon name="close" /></button></div>
+        <p>{cancellingAppointment.pacienteNome} — {formatDateTime(cancellingAppointment.inicio)}</p>
+        <label>Justificativa<textarea required rows={3} value={cancelJustification} onChange={(event) => setCancelJustification(event.target.value)} /></label>
+        {error && <p className="clinic-notice" role="alert">{error}</p>}
+        <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" disabled={isCancelling} onClick={() => setCancellingAppointment(null)}>Voltar</button>
+          <button className="clinic-danger-button" disabled={isCancelling}>{isCancelling ? 'Cancelando...' : 'Confirmar cancelamento'}</button></div>
+      </form>
+    </div>}
   </>
 }
 
@@ -461,51 +484,72 @@ function PatientPage({
   const [patients, setPatients] = useState<Patient[]>([])
   const [profile, setProfile] = useState<Patient | null>(null)
   const [editing, setEditing] = useState<Patient | null>(null)
+  const [deactivating, setDeactivating] = useState<Patient | null>(null)
+  const [consentTarget, setConsentTarget] = useState<Patient | null>(null)
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [savingConsent, setSavingConsent] = useState(false)
+  const requestSequence = useRef(0)
 
-  const load = useCallback(async (searchTerm: string) => {
+  const load = useCallback(async (searchTerm: string, requestId: number) => {
+    setLoading(true)
+    setError('')
     try {
       if (role === 'ROLE_PACIENTE') {
-        setProfile(await clinicApi<Patient>('/api/v1/pacientes/me', accessToken))
+        const patient = await clinicApi<Patient>('/api/v1/pacientes/me', accessToken)
+        if (requestSequence.current === requestId) setProfile(patient)
       } else {
         const query = new URLSearchParams({ ativo: 'true', size: '100', sort: 'nome' })
         if (searchTerm.trim()) query.set('q', searchTerm.trim())
         const page = await clinicApi<ApiPage<Patient>>(`/api/v1/pacientes?${query}`, accessToken)
-        setPatients(page.content)
+        if (requestSequence.current === requestId) setPatients(page.content)
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Falha ao carregar os pacientes.')
+      if (requestSequence.current === requestId) {
+        setError(cause instanceof Error ? cause.message : 'Falha ao carregar os pacientes.')
+      }
     } finally {
-      setLoading(false)
+      if (requestSequence.current === requestId) setLoading(false)
     }
   }, [accessToken, role])
 
-  useEffect(() => { void load('') }, [load])
+  useEffect(() => {
+    const requestId = ++requestSequence.current
+    const timeout = window.setTimeout(() => { void load(search, requestId) }, search.trim() ? 250 : 0)
+    return () => window.clearTimeout(timeout)
+  }, [load, search])
 
   async function consent(patientId?: number) {
+    setSavingConsent(true)
+    setError('')
     try {
       const path = role === 'ROLE_PACIENTE'
         ? '/api/v1/pacientes/me/consentimento'
         : `/api/v1/pacientes/${patientId}/consentimento`
       const updated = await clinicApi<Patient>(path, accessToken, { method: 'POST', body: { aceito: true } })
       if (role === 'ROLE_PACIENTE') setProfile(updated)
+      setConsentTarget(null)
       setNotice('Consentimento registrado.')
-      await load(search)
+      const requestId = ++requestSequence.current
+      await load(search, requestId)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível registrar o consentimento.')
+    } finally {
+      setSavingConsent(false)
     }
   }
 
   async function deactivate(patient: Patient) {
-    if (!window.confirm(`Inativar o cadastro de ${patient.nome}?`)) return
+    setError('')
     try {
       await clinicApi<void>(`/api/v1/pacientes/${patient.id}`, accessToken, { method: 'DELETE' })
       setNotice('Cadastro inativado.')
-      await load(search)
+      setDeactivating(null)
+      const requestId = ++requestSequence.current
+      await load(search, requestId)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível inativar o paciente.')
     }
@@ -546,7 +590,8 @@ function PatientPage({
       setNotice(editing ? 'Cadastro atualizado.' : 'Paciente cadastrado.')
       setEditing(null)
       setShowForm(false)
-      await load(search)
+      const requestId = ++requestSequence.current
+      await load(search, requestId)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Não foi possível salvar o cadastro.')
     }
@@ -555,39 +600,46 @@ function PatientPage({
   if (role === 'ROLE_PACIENTE') {
     return <>
       <PageHeading title="Meu Cadastro e Consentimento" description="Consulte seus dados e gerencie seu consentimento." />
-      {error && <p className="clinic-notice" role="alert">{error}</p>}
-      {loading && <p className="clinic-notice" role="status">Carregando seu cadastro...</p>}
+      {error && !consentTarget && <p className="clinic-notice" role="alert">{error}</p>}
+      {loading && <LoadingIndicator label="Carregando seu cadastro..." />}
       {profile && <section className="clinic-panel">
         <h2>{profile.nome}</h2><p>CPF {profile.cpf}</p><p>{profile.email ?? 'E-mail não informado'}</p>
         <p>{profile.telefone}</p><p>{profile.endereco.logradouro}, {profile.endereco.numero} — {profile.endereco.cidade}/{profile.endereco.estado}</p>
         <div className="clinic-consent-state"><Icon name="shield" /><span><strong>{profile.termoLgpdAceito ? 'Consentimento registrado' : 'Consentimento pendente'}</strong>
           {profile.dataAceiteLgpd && <small>{formatDateTime(profile.dataAceiteLgpd)}</small>}</span></div>
-        {!profile.termoLgpdAceito && <button className="clinic-primary-button" onClick={() => void consent()}>Aceitar termo LGPD</button>}
+        {!profile.termoLgpdAceito && <button className="clinic-primary-button" onClick={() => { setError(''); setConsentTarget(profile) }}>Aceitar termo LGPD</button>}
         <button className="clinic-secondary-button" onClick={() => navigate('agenda')}>Minhas consultas</button>
       </section>}
+      {consentTarget && <ConsentConfirmation patient={consentTarget} isPatient onCancel={() => setConsentTarget(null)}
+        onConfirm={() => void consent()} error={error} saving={savingConsent} />}
     </>
   }
 
   return <>
     <PageHeading title="Cadastro de Pacientes & Privacidade LGPD" description="Cadastre e consulte pacientes registrados no banco."
-      action={<button className="clinic-primary-button" onClick={() => { setEditing(null); setShowForm(true) }}><Icon name="plus" /> Novo Paciente</button>} />
-    <section className="clinic-panel clinic-filters"><label>Buscar por nome, CPF ou e-mail<input value={search} onChange={(event) => setSearch(event.target.value)}     onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); setLoading(true); void load(search) } }} /></label>
-      <button className="clinic-secondary-button" onClick={() => { setLoading(true); void load(search) }}>Buscar</button></section>
-    {error && <p className="clinic-notice" role="alert">{error}</p>}
+      action={<button className="clinic-primary-button" onClick={() => { setError(''); setEditing(null); setShowForm(true) }}><Icon name="plus" /> Novo Paciente</button>} />
+    <section className="clinic-panel clinic-filters clinic-patient-search"><label>Buscar por nome, CPF ou e-mail<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      <button className="clinic-secondary-button clinic-search-button" onClick={() => setSearch((value) => value.trim())}>Buscar</button></section>
+    {error && !showForm && !deactivating && !consentTarget && <p className="clinic-notice" role="alert"><strong>Falha na busca:</strong> {error}</p>}
     {notice && <p className="clinic-notice" role="status">{notice}</p>}
-    {loading && <p className="clinic-notice" role="status">Carregando pacientes da API...</p>}
+    {loading && <LoadingIndicator label={search.trim() ? 'Buscando pacientes...' : 'Carregando pacientes...'} />}
     <section className="clinic-panel"><div className="clinic-panel-heading"><div><h2>Pacientes ativos</h2><p>Resultados provenientes do cadastro da clínica.</p></div></div>
-      <div className="clinic-table-wrap"><table className="clinic-table"><thead><tr><th>Paciente</th><th>CPF</th><th>Contato</th><th>Consentimento LGPD</th><th>Ações</th></tr></thead>
+      <div className="clinic-table-wrap"><table className="clinic-table clinic-patient-table"><thead><tr><th>Paciente</th><th>CPF</th><th>Contato</th><th>Consentimento LGPD</th><th>Ações</th></tr></thead>
         <tbody>{patients.map((patient) => <tr key={patient.id}><td><strong>{patient.nome}</strong></td><td>{patient.cpf}</td><td>{patient.telefone}</td>
           <td><span className={`clinic-status ${patient.termoLgpdAceito ? 'confirmado' : 'pendente'}`}>{patient.termoLgpdAceito ? 'Aceito' : 'Pendente'}</span></td>
-          <td><button className="clinic-table-action" onClick={() => { setEditing(patient); setShowForm(true) }}>Editar</button>
-            {!patient.termoLgpdAceito && <button className="clinic-table-action" onClick={() => void consent(patient.id)}>Registrar aceite</button>}
-            <button className="clinic-table-action" onClick={() => void deactivate(patient)}>Inativar</button></td></tr>)}</tbody>
+          <td><div className="clinic-patient-actions"><button className="clinic-table-action" onClick={() => { setError(''); setEditing(patient); setShowForm(true) }}>Editar</button>
+            {!patient.termoLgpdAceito && <button className="clinic-table-action" onClick={() => { setError(''); setConsentTarget(patient) }}>Registrar aceite</button>}
+            <button className="clinic-table-action" onClick={() => setDeactivating(patient)}>Inativar</button></div></td></tr>)}</tbody>
       </table></div>
-      {!patients.length && !loading && <p className="clinic-empty-message">Nenhum paciente encontrado.</p>}
+      {!patients.length && !loading && !error && <div className="clinic-empty-message clinic-search-empty">
+        <strong>{search.trim() ? 'Nenhum resultado para esta busca' : 'Ainda não há pacientes ativos'}</strong>
+        <span>{search.trim() ? `Não encontramos pacientes para “${search.trim()}”. Confira o nome, CPF ou e-mail e tente novamente.` : 'Cadastre um paciente ou ajuste os filtros para consultar os registros.'}</span>
+        {search.trim() && <button className="clinic-text-action" onClick={() => setSearch('')}>Limpar busca</button>}
+      </div>}
     </section>
-    {showForm && <form className="clinic-panel clinic-patient-form" onSubmit={(event) => void submit(event)}>
-      <section><div className="clinic-panel-heading"><div><h2>{editing ? 'Editar paciente' : 'Novo paciente'}</h2></div>
+    {showForm && <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowForm(false) }}>
+      <form className="clinic-modal clinic-patient-form" role="dialog" aria-modal="true" aria-labelledby="patient-form-title" onSubmit={(event) => void submit(event)}>
+      <section><div className="clinic-panel-heading"><div><h2 id="patient-form-title">{editing ? 'Editar paciente' : 'Novo paciente'}</h2></div>
         <button className="clinic-icon-button" type="button" onClick={() => setShowForm(false)} aria-label="Fechar"><Icon name="close" /></button></div>
         <div className="clinic-form-grid">
           <label>CPF<input name="cpf" required defaultValue={editing?.cpf ?? ''} /></label>
@@ -613,8 +665,48 @@ function PatientPage({
       {error && <p className="clinic-notice" role="alert">{error}</p>}
       <div className="clinic-form-actions"><button className="clinic-secondary-button" type="button" onClick={() => setShowForm(false)}>Cancelar</button>
         <button className="clinic-primary-button"><Icon name="check" /> Salvar cadastro</button></div>
-    </form>}
+      </form>
+    </div>}
+    {deactivating && <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeactivating(null) }}>
+      <section className="clinic-modal clinic-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="deactivate-title">
+        <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">CONFIRMAR AÇÃO</p><h2 id="deactivate-title">Inativar paciente?</h2></div>
+          <button className="clinic-icon-button" type="button" aria-label="Fechar" onClick={() => setDeactivating(null)}><Icon name="close" /></button></div>
+        <p>O cadastro de <strong>{deactivating.nome}</strong> será inativado. O histórico será mantido.</p>
+        {error && <p className="clinic-notice" role="alert">{error}</p>}
+        <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" onClick={() => setDeactivating(null)}>Cancelar</button>
+          <button className="clinic-danger-button" type="button" onClick={() => void deactivate(deactivating)}>Inativar cadastro</button></div>
+      </section>
+    </div>}
+    {consentTarget && <ConsentConfirmation patient={consentTarget} onCancel={() => setConsentTarget(null)}
+      onConfirm={() => void consent(consentTarget.id)} error={error} saving={savingConsent} />}
   </>
+}
+
+function ConsentConfirmation({
+  patient,
+  isPatient = false,
+  onCancel,
+  onConfirm,
+  error,
+  saving,
+}: {
+  patient: Patient
+  isPatient?: boolean
+  onCancel: () => void
+  onConfirm: () => void
+  error: string
+  saving: boolean
+}) {
+  return <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel() }}>
+    <section className="clinic-modal clinic-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+      <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">CONSENTIMENTO LGPD</p><h2 id="consent-title">Confirmar aceite?</h2></div>
+        <button className="clinic-icon-button" type="button" aria-label="Fechar" disabled={saving} onClick={onCancel}><Icon name="close" /></button></div>
+      <p>{isPatient ? 'Confirme que você leu e aceita o termo de tratamento de dados da clínica.' : <>Confirme que <strong>{patient.nome}</strong> aceitou o termo de tratamento de dados.</>}</p>
+      {error && <p className="clinic-notice" role="alert">{error}</p>}
+      <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" disabled={saving} onClick={onCancel}>Voltar</button>
+        <button className="clinic-primary-button" type="button" disabled={saving} onClick={onConfirm}>{saving ? 'Registrando...' : 'Confirmar aceite'}</button></div>
+    </section>
+  </div>
 }
 
 function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) {
@@ -696,7 +788,7 @@ function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) 
       description={role === 'ROLE_PACIENTE' ? 'Consulte seus atendimentos e documentos clínicos.' : 'Acesso exclusivo ao médico responsável pelo atendimento.'} />
     {error && <p className="clinic-notice" role="alert">{error}</p>}
     {notice && <p className="clinic-notice" role="status">{notice}</p>}
-    {loading && <p className="clinic-notice" role="status">Carregando prontuários...</p>}
+    {loading && <LoadingIndicator label="Carregando prontuários..." />}
     {role === 'ROLE_MEDICO' && appointments.length > 0 && <section className="clinic-panel">
       <h2>Atendimentos aguardando prontuário</h2>
       <label>Consulta<select required value={selectedAppointmentId} onChange={(event) => setSelectedAppointmentId(event.target.value)}>
@@ -808,7 +900,7 @@ function FinancePage({ role, accessToken }: { role: Role; accessToken: string })
     <section className="clinic-panel clinic-filters"><label>Data<input type="date" value={date} onChange={(event) => { setLoading(true); setError(''); setDate(event.target.value) }} /></label></section>
     {error && <p className="clinic-notice" role="alert">{error}</p>}
     {notice && <p className="clinic-notice" role="status">{notice}</p>}
-    {loading && <p className="clinic-notice" role="status">Carregando dados financeiros...</p>}
+    {loading && <LoadingIndicator label="Carregando dados financeiros..." />}
     {cash && <section className="clinic-panel"><div className="clinic-panel-heading"><div><h2>Recebimentos do dia</h2><p>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(`${cash.data}T12:00:00`))}</p></div></div>
       <div className="clinic-kpis">
         <Kpi label="PIX" value={formatCurrency(cash.pix)} detail="Recebido" icon="payments" tone="blue" />
@@ -821,7 +913,7 @@ function FinancePage({ role, accessToken }: { role: Role; accessToken: string })
       <h3>Registrar pagamento</h3>
       <div className="clinic-table-wrap"><table className="clinic-table"><thead><tr><th>Consulta</th><th>Valor</th><th>Status</th><th>Pagamento</th></tr></thead>
         <tbody>{appointments.map((item) => <tr key={item.id}><td>{item.pacienteNome} — {formatDateTime(item.inicio)}</td><td>{formatCurrency(item.valorConsulta)}</td><td>{item.status}</td>
-          <td><PaymentForm appointment={item} accessToken={accessToken} onSuccess={() => { setNotice('Pagamento registrado.'); void load(date) }} onError={setError} /></td>
+          <td><PaymentForm appointment={item} accessToken={accessToken} onSuccess={() => { setNotice('Pagamento registrado.'); void load(date) }} /></td>
         </tr>)}</tbody></table></div>
       {appointments.length === 0 && <p className="clinic-empty-message">Não há consultas para receber na data.</p>}
     </section>}
@@ -839,40 +931,53 @@ function PaymentForm({
   appointment,
   accessToken,
   onSuccess,
-  onError,
 }: {
   appointment: Appointment
   accessToken: string
   onSuccess: () => void
-  onError: (message: string) => void
 }) {
   const [amount, setAmount] = useState(String(appointment.valorConsulta))
   const [method, setMethod] = useState(appointment.modalidade === 'CONVENIO' ? 'CONVENIO' : 'PIX')
   const [saving, setSaving] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSaving(true)
+    setError('')
     try {
       await clinicApi('/api/v1/financeiro/pagamentos', accessToken, {
         method: 'POST',
         body: { consultaId: appointment.id, formaPagamento: method, valor: Number(amount) },
       })
+      setOpen(false)
       onSuccess()
     } catch (cause) {
-      onError(cause instanceof Error ? cause.message : 'Não foi possível registrar o pagamento.')
+      const message = cause instanceof Error ? cause.message : 'Não foi possível registrar o pagamento.'
+      setError(message)
     } finally {
       setSaving(false)
     }
   }
 
-  return <form className="clinic-inline-form" onSubmit={(event) => void submit(event)}>
-    <input aria-label="Valor recebido" type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} />
-    <select aria-label="Forma de pagamento" value={method} onChange={(event) => setMethod(event.target.value)}>
-      {appointment.modalidade === 'CONVENIO' ? <option value="CONVENIO">Convênio</option> : <>
-        <option value="PIX">PIX</option><option value="CARTAO_CREDITO">Cartão crédito</option>
-        <option value="CARTAO_DEBITO">Cartão débito</option><option value="DINHEIRO">Dinheiro</option></>}
-    </select>
-    <button className="clinic-table-action" disabled={saving}>{saving ? 'Salvando...' : 'Registrar'}</button>
-  </form>
+  return <>
+    <button className="clinic-table-action" type="button" onClick={() => { setError(''); setOpen(true) }}>Registrar pagamento</button>
+    {open && <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setOpen(false) }}>
+      <form className="clinic-modal" role="dialog" aria-modal="true" aria-labelledby={`payment-title-${appointment.id}`} onSubmit={(event) => void submit(event)}>
+        <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">FINANCEIRO</p><h2 id={`payment-title-${appointment.id}`}>Registrar pagamento</h2></div>
+          <button className="clinic-icon-button" type="button" aria-label="Fechar" disabled={saving} onClick={() => setOpen(false)}><Icon name="close" /></button></div>
+        <p>{appointment.pacienteNome} — {formatDateTime(appointment.inicio)}</p>
+        <label>Valor recebido<input aria-label="Valor recebido" type="number" min="0.01" step="0.01" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <label>Forma de pagamento<select aria-label="Forma de pagamento" value={method} onChange={(event) => setMethod(event.target.value)}>
+          {appointment.modalidade === 'CONVENIO' ? <option value="CONVENIO">Convênio</option> : <>
+            <option value="PIX">PIX</option><option value="CARTAO_CREDITO">Cartão crédito</option>
+            <option value="CARTAO_DEBITO">Cartão débito</option><option value="DINHEIRO">Dinheiro</option></>}
+        </select></label>
+        {error && <p className="clinic-notice" role="alert">{error}</p>}
+        <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" disabled={saving} onClick={() => setOpen(false)}>Cancelar</button>
+          <button className="clinic-primary-button" disabled={saving}>{saving ? 'Salvando...' : 'Confirmar pagamento'}</button></div>
+      </form>
+    </div>}
+  </>
 }

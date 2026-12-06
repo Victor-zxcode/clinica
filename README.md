@@ -71,6 +71,21 @@ docker exec -e PGAPPNAME=micro-clinicplus-demo-seed clinica-postgres-1 `
 
 É seguro repetir o seed sem duplicar os registros de demonstração.
 
+Para preencher agenda e financeiro locais, execute depois o seed adicional.
+Ele cria 3 perfis médicos fictícios sem autenticação habilitada, 72 consultas
+fictícias (66 realizadas) e pagamentos para os atendimentos realizados. Os
+registros aparecem nas APIs de agenda, caixa e repasses; nenhum valor é
+inserido diretamente no front.
+O script também é idempotente e protegido para o banco local:
+
+```powershell
+docker cp backend\dev\seed-demo-finance.sql clinica-postgres-1:/tmp/seed-demo-finance.sql
+docker exec -e PGAPPNAME=micro-clinicplus-finance-seed clinica-postgres-1 `
+  psql -U clinic -d micro_clinicplus -v ON_ERROR_STOP=1 -f /tmp/seed-demo-finance.sql
+```
+
+Não execute esse script em produção ou em um banco compartilhado.
+
 ## Autenticação e acesso
 
 - O primeiro administrador é criado uma única vez por `POST /api/v1/bootstrap/admin`,
@@ -83,7 +98,10 @@ docker exec -e PGAPPNAME=micro-clinicplus-demo-seed clinica-postgres-1 `
 - O access token JWT dura 15 minutos e fica apenas em memória no frontend. O
   refresh token dura 8 horas em cookie HttpOnly. As operações de escrita
   também exigem CSRF.
-- Em produção, use `SECURE_COOKIES=true`, segredos exclusivos e HTTPS.
+- Os cookies de refresh e CSRF usam `SameSite=Strict`. No perfil `prod` ou
+  `production`, a API não inicia sem `SECURE_COOKIES=true`; configure HTTPS/TLS 1.3
+  no proxy reverso ou balanceador e habilite HSTS nesse ponto. O modo local
+  permanece HTTP para desenvolvimento.
 
 ## APIs disponíveis
 
