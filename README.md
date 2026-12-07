@@ -114,7 +114,7 @@ escrita exigem `X-XSRF-TOKEN`. `GET /api/v1/auth/csrf` emite o cookie
 | `GET /api/v1/pacientes` | admin, médico, recepção | Lista paginada; filtros `q` e `ativo` |
 | `GET /api/v1/pacientes/{id}` | admin, médico, recepção | Consulta paciente; registra auditoria |
 | `GET /api/v1/pacientes/me` | paciente | Consulta o próprio cadastro |
-| `POST /api/v1/pacientes` | admin, recepção | Cadastra paciente e aceite informado |
+| `POST /api/v1/pacientes` | admin, recepção | Cadastra paciente e aceite informado; CPF normalizado é único e repetição retorna `409` |
 | `PUT /api/v1/pacientes/{id}` | admin, recepção | Atualiza cadastro |
 | `POST /api/v1/pacientes/{id}/consentimento` | admin, recepção | Registra aceite LGPD |
 | `POST /api/v1/pacientes/me/consentimento` | paciente | Registra o próprio aceite |
@@ -140,6 +140,17 @@ escrita exigem `X-XSRF-TOKEN`. `GET /api/v1/auth/csrf` emite o cookie
 | `GET /api/v1/financeiro/repasses?inicio=AAAA-MM-DD&fim=AAAA-MM-DD` | admin, médico | Calcula repasses por período; médico vê o próprio |
 | `GET /api/v1/dashboard?data=AAAA-MM-DD` | admin, médico, recepção | Indicadores e próximas consultas do dia |
 
+### Respostas de erro
+
+Erros da API usam `application/problem+json`, com `title`, `status`, `detail` e
+`instance`. Erros de validação também incluem `errors`, um mapa campo/mensagem
+sem repetir os valores enviados. `400` indica dados, JSON ou parâmetros
+inválidos; `401` indica sessão ausente, inválida ou expirada; `403` indica
+permissão insuficiente ou falha CSRF; `404` indica rota ou registro inexistente;
+`409` indica conflito com o estado atual dos dados; e `429` indica limite de
+tentativas, com `Retry-After` informando quando tentar novamente. Login e 2FA
+mantêm uma mensagem genérica para não revelar se uma conta existe.
+
 O agendamento valida consentimento ativo, disponibilidade, horário futuro,
 intervalo de 30 minutos, sobreposição concorrente e débitos particulares
 pendentes. A regra de conflito também é garantida por constraint no PostgreSQL.
@@ -154,23 +165,38 @@ agendar.
 
 ## Testar no Postman
 
-1. Importe a especificação OpenAPI em Postman usando
-   `http://localhost:8080/v3/api-docs`, ou crie uma coleção manual com as rotas
-   da tabela acima.
-2. Defina `baseUrl` como `http://127.0.0.1:8080`. Envie
-   `GET {{baseUrl}}/api/v1/auth/csrf`; mantenha o cookie `XSRF-TOKEN` no cookie
-   jar do Postman.
-3. Envie `POST {{baseUrl}}/api/v1/auth/login` com JSON
-   `{"email":"...","password":"...","role":"ROLE_RECEPCAO"}`. Use suas próprias
-   credenciais. Para admin/médico, conclua `POST /api/v1/auth/2fa/verify` com
-   `challengeToken` e código TOTP.
-4. Salve `accessToken` da resposta e adicione `Authorization: Bearer
-   {{accessToken}}` às requisições. Em cada escrita, envie também
-   `X-XSRF-TOKEN: {{csrfToken}}`; copie `csrfToken` do cookie `XSRF-TOKEN`.
-   O cookie de refresh é HttpOnly e é gerenciado pelo cookie jar.
-5. Teste primeiro `GET /api/v1/pacientes?page=0&size=20`, depois as rotas de
-   escrita com CSRF e os perfis apropriados. O Swagger UI também descreve
-   contratos e parâmetros.
+1. Abra **Import** no Postman e selecione
+   `postman/Micro-ClinicPlus.postman_collection.json`.
+2. Importe também `postman/Micro-ClinicPlus-Local.postman_environment.json` e
+   selecione **Micro-ClinicPlus - Local** no seletor de ambiente. Preencha
+   `email` e `password` com credenciais locais válidas; o perfil inicial é
+   `ROLE_RECEPCAO` e `baseUrl` aponta para `http://localhost:8080`. Use valores
+   locais/secretos para credenciais e não exporte nem compartilhe segredos.
+3. Execute **00 - Início e autenticação > Obter cookie CSRF** antes do login e
+   de requisições de escrita. A resposta guarda automaticamente `XSRF-TOKEN` em
+   `csrfToken`; as requisições usam esse valor no cabeçalho `X-XSRF-TOKEN`, e o
+   Postman envia o cookie pelo cookie jar. Se solicitado, permita à coleção
+   acessar cookies de `localhost`. Use as variáveis do Environment como
+   variáveis normais, não como referências do Postman Vault.
+4. Faça login. Para admin ou médico, o login retorna `challengeToken`; informe
+   o código TOTP atual e execute **Verificar código 2FA** para receber
+   `accessToken`. A collection guarda os tokens automaticamente no Environment
+   ativo. Para os demais perfis, o login retorna `accessToken` diretamente.
+   `accessToken` dura 15 minutos; **Renovar sessão** usa o cookie HttpOnly
+   `refresh_token` e exige o cabeçalho CSRF.
+   O cadastro de paciente permite `ROLE_ADMIN` e `ROLE_RECEPCAO`; o CPF é
+   normalizado antes da verificação e possui índice único no banco. Repetir o
+   POST com o mesmo CPF retorna `409` sem criar outro registro; não é necessário
+   enviar CPF em um cabeçalho `Idempotency-Key`.
+5. Execute as requisições das pastas por ordem. Após cadastrar paciente,
+   configurar perfil/disponibilidade médica e agendar consulta, os IDs das
+   respostas são guardados nas variáveis da coleção. Ajuste `date` e
+   `appointmentStart` para uma data futura e horário realmente disponível;
+   os valores iniciais do ambiente são apenas exemplos.
+6. O primeiro administrador só pode ser criado uma vez; configure
+   `bootstrapToken` com o segredo local antes de executar essa requisição.
+   Use apenas dados fictícios nos testes. A coleção também pode ser gerada
+   pela especificação OpenAPI em `http://localhost:8080/v3/api-docs`.
 
 ## Verificações
 

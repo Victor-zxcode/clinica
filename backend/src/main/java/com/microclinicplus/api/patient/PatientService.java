@@ -9,6 +9,8 @@ import java.util.Locale;
 import com.microclinicplus.api.auth.UserAccount;
 import com.microclinicplus.api.auth.UserAccountRepository;
 
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
@@ -48,7 +50,7 @@ public class PatientService {
             String ipAddress) {
         UserAccount actor = requireActor(actorEmail);
         String normalizedSearch = search == null || search.isBlank() ? "" : search.trim();
-        Page<Patient> page = patients.search(normalizedSearch, active, pageable);
+        Page<Patient> page = patients.search(normalizedSearch, normalizeCpf(normalizedSearch), active, pageable);
         recordAccesses(page.getContent(), actor.getId(), ipAddress);
         return page.map(PatientService::toResponse);
     }
@@ -106,7 +108,15 @@ public class PatientService {
             patient.aceitarTermoLgpd(now, requireIp(ipAddress));
         }
 
-        Patient saved = patients.saveAndFlush(patient);
+        Patient saved;
+        try {
+            saved = patients.saveAndFlush(patient);
+        } catch (DataIntegrityViolationException exception) {
+            if (isPatientCpfUniqueViolation(exception)) {
+                throw new PatientException(HttpStatus.CONFLICT, CPF_CONFLICT);
+            }
+            throw exception;
+        }
         users.findPatientAccountByNormalizedCpf(normalizedCpf).ifPresent(patientAccount -> {
             patientAccount.setPaciente(saved);
             users.save(patientAccount);
@@ -322,6 +332,15 @@ public class PatientService {
 
     private static String normalizeCpf(String cpf) {
         return cpf.replaceAll("\\D", "");
+    }
+
+    private static boolean isPatientCpfUniqueViolation(Throwable exception) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConstraintViolationException violation) {
+                return "uq_tb_pacientes_cpf_normalized".equals(violation.getConstraintName());
+            }
+        }
+        return false;
     }
 
     private static String formatCpf(String digits) {

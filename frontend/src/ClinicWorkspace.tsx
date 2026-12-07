@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { Role } from './App'
 import {
+  formatBrazilianPhone,
+  formatCep,
+  formatCid10,
+  formatCpf,
+  formatMoneyInput,
+  formatPatientSearch,
+  formatState,
+} from './inputFormatters'
+import {
   clinicApi,
   formatCurrency,
   formatDateTime,
@@ -393,7 +402,7 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
         <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">AGENDA</p><h2 id="cancel-appointment-title">Cancelar consulta</h2></div>
           <button className="clinic-icon-button" type="button" aria-label="Fechar" disabled={isCancelling} onClick={() => setCancellingAppointment(null)}><Icon name="close" /></button></div>
         <p>{cancellingAppointment.pacienteNome} — {formatDateTime(cancellingAppointment.inicio)}</p>
-        <label>Justificativa<textarea required rows={3} value={cancelJustification} onChange={(event) => setCancelJustification(event.target.value)} /></label>
+        <label>Justificativa<textarea required maxLength={1000} rows={3} value={cancelJustification} onChange={(event) => setCancelJustification(event.target.value)} /></label>
         {error && <p className="clinic-notice" role="alert">{error}</p>}
         <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" disabled={isCancelling} onClick={() => setCancellingAppointment(null)}>Voltar</button>
           <button className="clinic-danger-button" disabled={isCancelling}>{isCancelling ? 'Cancelando...' : 'Confirmar cancelamento'}</button></div>
@@ -440,7 +449,7 @@ function BookingPanel({
           medicoId: doctorId,
           inicio: slot.inicio,
           modalidade: modality,
-          observacoes: notes || null,
+          observacoes: notes.trim() || null,
         },
       })
       onCreated()
@@ -463,7 +472,7 @@ function BookingPanel({
       <label>Modalidade<select value={modality} onChange={(event) => setModality(event.target.value)}>
         <option value="PARTICULAR">Particular</option><option value="CONVENIO">Convênio</option>
       </select></label>
-      <label>Observações<textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
+      <label>Observações<textarea maxLength={2000} rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
       {error && <p className="clinic-notice" role="alert">{error}</p>}
       <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" onClick={close}>Voltar</button>
         <button className="clinic-primary-button" disabled={saving || !patients.length}>{saving ? 'Salvando...' : 'Confirmar Agendamento'}</button></div>
@@ -618,7 +627,7 @@ function PatientPage({
   return <>
     <PageHeading title="Cadastro de Pacientes & Privacidade LGPD" description="Cadastre e consulte pacientes registrados no banco."
       action={<button className="clinic-primary-button" onClick={() => { setError(''); setEditing(null); setShowForm(true) }}><Icon name="plus" /> Novo Paciente</button>} />
-    <section className="clinic-panel clinic-filters clinic-patient-search"><label>Buscar por nome, CPF ou e-mail<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+    <section className="clinic-panel clinic-filters clinic-patient-search"><label>Buscar por nome, CPF ou e-mail<input maxLength={150} value={search} onChange={(event) => setSearch(formatPatientSearch(event.target.value))} /></label>
       <button className="clinic-secondary-button clinic-search-button" onClick={() => setSearch((value) => value.trim())}>Buscar</button></section>
     {error && !showForm && !deactivating && !consentTarget && <p className="clinic-notice" role="alert"><strong>Falha na busca:</strong> {error}</p>}
     {notice && <p className="clinic-notice" role="status">{notice}</p>}
@@ -642,24 +651,24 @@ function PatientPage({
       <section><div className="clinic-panel-heading"><div><h2 id="patient-form-title">{editing ? 'Editar paciente' : 'Novo paciente'}</h2></div>
         <button className="clinic-icon-button" type="button" onClick={() => setShowForm(false)} aria-label="Fechar"><Icon name="close" /></button></div>
         <div className="clinic-form-grid">
-          <label>CPF<input name="cpf" required defaultValue={editing?.cpf ?? ''} /></label>
-          <label className="span-two">Nome completo<input name="nome" required defaultValue={editing?.nome ?? ''} autoComplete="name" /></label>
+          <label>CPF<input name="cpf" type="text" inputMode="numeric" autoComplete="off" maxLength={14} pattern="\d{3}\.\d{3}\.\d{3}-\d{2}" title="Digite os 11 dígitos do CPF." required defaultValue={editing?.cpf ?? ''} onChange={(event) => { event.currentTarget.value = formatCpf(event.currentTarget.value) }} /></label>
+          <label className="span-two">Nome completo<input name="nome" required maxLength={150} defaultValue={editing?.nome ?? ''} autoComplete="name" /></label>
           <label>Data de nascimento<input name="dataNascimento" type="date" required defaultValue={editing?.dataNascimento ?? ''} /></label>
-          <label>Telefone<input name="telefone" required defaultValue={editing?.telefone ?? ''} /></label>
-          <label>E-mail<input name="email" type="email" defaultValue={editing?.email ?? ''} /></label>
+          <label>Telefone<input name="telefone" type="tel" inputMode="tel" autoComplete="tel" maxLength={20} pattern="\+?[0-9\s().-]{10,20}" title="Informe telefone com DDD; use +55 para incluir o país." required defaultValue={editing?.telefone ?? ''} onChange={(event) => { event.currentTarget.value = formatBrazilianPhone(event.currentTarget.value) }} /></label>
+          <label>E-mail<input name="email" type="email" maxLength={150} autoComplete="email" defaultValue={editing?.email ?? ''} /></label>
         </div></section>
       <section><h2>Endereço</h2><div className="clinic-form-grid">
-        <label className="span-two">Logradouro<input name="logradouro" required defaultValue={editing?.endereco.logradouro ?? ''} /></label>
-        <label>Número<input name="numero" required defaultValue={editing?.endereco.numero ?? ''} /></label>
-        <label>Complemento<input name="complemento" defaultValue={editing?.endereco.complemento ?? ''} /></label>
-        <label>Bairro<input name="bairro" required defaultValue={editing?.endereco.bairro ?? ''} /></label>
-        <label>Cidade<input name="cidade" required defaultValue={editing?.endereco.cidade ?? ''} /></label>
-        <label>Estado<input name="estado" required maxLength={2} defaultValue={editing?.endereco.estado ?? ''} /></label>
-        <label>CEP<input name="cep" required defaultValue={editing?.endereco.cep ?? ''} /></label>
+        <label className="span-two">Logradouro<input name="logradouro" required maxLength={200} autoComplete="address-line1" defaultValue={editing?.endereco.logradouro ?? ''} /></label>
+        <label>Número<input name="numero" type="text" inputMode="numeric" pattern="\d{1,20}" title="Informe apenas números." required maxLength={20} autoComplete="address-line2" defaultValue={editing?.endereco.numero ?? ''} onChange={(event) => { event.currentTarget.value = event.currentTarget.value.replace(/\D/g, '').slice(0, 20) }} /></label>
+        <label>Complemento<input name="complemento" maxLength={100} defaultValue={editing?.endereco.complemento ?? ''} /></label>
+        <label>Bairro<input name="bairro" required maxLength={100} autoComplete="address-level3" defaultValue={editing?.endereco.bairro ?? ''} /></label>
+        <label>Cidade<input name="cidade" required maxLength={100} autoComplete="address-level2" defaultValue={editing?.endereco.cidade ?? ''} /></label>
+        <label>Estado<input name="estado" required maxLength={2} pattern="[A-Za-z]{2}" title="Informe a sigla de duas letras." defaultValue={editing?.endereco.estado ?? ''} onChange={(event) => { event.currentTarget.value = formatState(event.currentTarget.value) }} /></label>
+        <label>CEP<input name="cep" inputMode="numeric" autoComplete="postal-code" required maxLength={9} pattern="\d{5}-?\d{3}" title="Informe os 8 dígitos do CEP." defaultValue={editing?.endereco.cep ?? ''} onChange={(event) => { event.currentTarget.value = formatCep(event.currentTarget.value) }} /></label>
       </div></section>
       <section><h2>Responsável legal (obrigatório para menores)</h2><div className="clinic-form-grid">
-        <label>Nome do responsável<input name="responsavelLegalNome" defaultValue={editing?.responsavelLegalNome ?? ''} /></label>
-        <label>CPF do responsável<input name="responsavelLegalCpf" defaultValue={editing?.responsavelLegalCpf ?? ''} /></label>
+        <label>Nome do responsável<input name="responsavelLegalNome" maxLength={150} defaultValue={editing?.responsavelLegalNome ?? ''} /></label>
+        <label>CPF do responsável<input name="responsavelLegalCpf" inputMode="numeric" maxLength={14} pattern="(\d{3}\.\d{3}\.\d{3}-\d{2})?" title="Digite os 11 dígitos do CPF." defaultValue={editing?.responsavelLegalCpf ?? ''} onChange={(event) => { event.currentTarget.value = formatCpf(event.currentTarget.value) }} /></label>
       </div></section>
       {!editing && <label className="clinic-checkbox"><input type="checkbox" name="consentimentoAceito" /><span>Confirmo o aceite do termo LGPD pelo paciente.</span></label>}
       {error && <p className="clinic-notice" role="alert">{error}</p>}
@@ -796,11 +805,11 @@ function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) 
         {appointments.map((item) => <option value={item.id} key={item.id}>{item.pacienteNome} — {formatDateTime(item.inicio)}</option>)}
       </select></label>
       {selectedAppointmentId && <form className="clinic-field-stack" onSubmit={(event) => void createRecord(event)}>
-        <label>Queixa principal<textarea name="queixaPrincipal" required rows={2} /></label>
-        <label>Anamnese<textarea name="anamnese" required rows={4} /></label>
-        <label>Exame físico<textarea name="exameFisico" rows={3} /></label>
-        <label>Diagnóstico (CID-10)<input name="diagnosticoCid10" maxLength={10} /></label>
-        <label>Conduta médica<textarea name="condutaMedica" required rows={4} /></label>
+        <label>Queixa principal<textarea name="queixaPrincipal" required maxLength={3000} rows={2} /></label>
+        <label>Anamnese<textarea name="anamnese" required maxLength={12000} rows={4} /></label>
+        <label>Exame físico<textarea name="exameFisico" maxLength={12000} rows={3} /></label>
+        <label>Diagnóstico (CID-10)<input name="diagnosticoCid10" maxLength={8} pattern="[A-Za-z][0-9][A-Za-z0-9](\.[A-Za-z0-9]{1,4})?" title="Use um código CID-10, por exemplo R51 ou A00.0." onChange={(event) => { event.currentTarget.value = formatCid10(event.currentTarget.value) }} /></label>
+        <label>Conduta médica<textarea name="condutaMedica" required maxLength={12000} rows={4} /></label>
         <button className="clinic-primary-button">Finalizar e assinar prontuário</button>
       </form>}
     </section>}
@@ -826,14 +835,14 @@ function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) 
           {role === 'ROLE_MEDICO' && <>
             <form className="clinic-panel clinic-field-stack" onSubmit={(event) => void addItem('prescricoes', event)}><h2>Nova prescrição</h2>
               <label>Medicamento<input name="medicamento" required maxLength={300} /></label>
-              <label>Instruções<textarea name="instrucoes" required rows={3} /></label>
+              <label>Instruções<textarea name="instrucoes" required maxLength={3000} rows={3} /></label>
               <button className="clinic-secondary-button">Emitir prescrição</button></form>
             <form className="clinic-panel clinic-field-stack" onSubmit={(event) => void addItem('exames', event)}><h2>Solicitar exame</h2>
               <label>Exame<input name="exame" required maxLength={300} /></label>
-              <label>Indicação<textarea name="indicacao" rows={2} /></label>
+              <label>Indicação<textarea name="indicacao" maxLength={3000} rows={2} /></label>
               <button className="clinic-secondary-button">Solicitar exame</button></form>
             <form className="clinic-panel clinic-field-stack" onSubmit={(event) => void addItem('adendos', event)}><h2>Adicionar adendo</h2>
-              <label>Texto<textarea name="texto" required rows={3} /></label>
+              <label>Texto<textarea name="texto" required maxLength={12000} rows={3} /></label>
               <button className="clinic-secondary-button">Salvar adendo</button></form>
           </>}
         </div>
@@ -936,7 +945,7 @@ function PaymentForm({
   accessToken: string
   onSuccess: () => void
 }) {
-  const [amount, setAmount] = useState(String(appointment.valorConsulta))
+  const [amount, setAmount] = useState(formatMoneyInput(String(appointment.valorConsulta).replace('.', ',')))
   const [method, setMethod] = useState(appointment.modalidade === 'CONVENIO' ? 'CONVENIO' : 'PIX')
   const [saving, setSaving] = useState(false)
   const [open, setOpen] = useState(false)
@@ -949,7 +958,7 @@ function PaymentForm({
     try {
       await clinicApi('/api/v1/financeiro/pagamentos', accessToken, {
         method: 'POST',
-        body: { consultaId: appointment.id, formaPagamento: method, valor: Number(amount) },
+        body: { consultaId: appointment.id, formaPagamento: method, valor: Number(amount.replace(',', '.')) },
       })
       setOpen(false)
       onSuccess()
@@ -968,7 +977,7 @@ function PaymentForm({
         <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">FINANCEIRO</p><h2 id={`payment-title-${appointment.id}`}>Registrar pagamento</h2></div>
           <button className="clinic-icon-button" type="button" aria-label="Fechar" disabled={saving} onClick={() => setOpen(false)}><Icon name="close" /></button></div>
         <p>{appointment.pacienteNome} — {formatDateTime(appointment.inicio)}</p>
-        <label>Valor recebido<input aria-label="Valor recebido" type="number" min="0.01" step="0.01" required value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <label>Valor recebido<input aria-label="Valor recebido" type="text" inputMode="decimal" maxLength={11} pattern="\d+(?:,\d{1,2})?" title="Informe um valor positivo com até duas casas decimais." required value={amount} onChange={(event) => setAmount(formatMoneyInput(event.target.value))} /></label>
         <label>Forma de pagamento<select aria-label="Forma de pagamento" value={method} onChange={(event) => setMethod(event.target.value)}>
           {appointment.modalidade === 'CONVENIO' ? <option value="CONVENIO">Convênio</option> : <>
             <option value="PIX">PIX</option><option value="CARTAO_CREDITO">Cartão crédito</option>

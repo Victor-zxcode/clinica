@@ -1,0 +1,758 @@
+{
+  "info": {
+    "_postman_id": "62d5a103-b386-4b9e-953e-6da4b1f08801",
+    "name": "Micro-ClinicPlus API",
+    "description": "Coleção para testar a API local do Micro-ClinicPlus. Não contém credenciais. Consulte o README para a ordem recomendada e os perfis autorizados. Use somente dados fictícios neste ambiente.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const method = pm.request.method;",
+          "const url = pm.request.url.toString();",
+          "const isAuthRequest = url.includes('/api/v1/auth/') || url.includes('/api/v1/bootstrap/');",
+          "if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !pm.environment.get('csrfToken')) {",
+          "  console.warn('Execute primeiro Auth > Obter cookie CSRF.');",
+          "}",
+          "if (!isAuthRequest && !url.includes('/actuator/health') && !pm.environment.get('accessToken')) {",
+          "  console.warn('Esta rota exige login. Execute Login e, se solicitado, Verificar código 2FA.');",
+          "}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const responseUrl = pm.request.url.toString();",
+          "let csrfCookieValue = pm.response.cookies.get('XSRF-TOKEN') || pm.cookies.get('XSRF-TOKEN');",
+          "if (!csrfCookieValue && responseUrl.includes('/api/v1/auth/csrf')) {",
+          "  try {",
+          "    csrfCookieValue = await pm.cookies.jar().get(responseUrl, 'XSRF-TOKEN');",
+          "  } catch (error) {",
+          "    console.error(`Não foi possível ler XSRF-TOKEN do cookie jar: ${error.message}. Confira a permissão de cookies para localhost.`);",
+          "  }",
+          "}",
+          "if (csrfCookieValue) {",
+          "  pm.environment.set('csrfToken', csrfCookieValue);",
+          "  console.log('Token CSRF capturado automaticamente no Environment.');",
+          "} else if (responseUrl.includes('/api/v1/auth/csrf')) {",
+          "  console.error('O endpoint CSRF não retornou o cookie XSRF-TOKEN. Confira o cookie jar e a permissão de scripts para localhost.');",
+          "  pm.test('Cookie XSRF-TOKEN capturado', () => pm.expect(csrfCookieValue, 'Cookie ausente; veja o Console do Postman').to.be.ok);",
+          "}",
+          "if (pm.response.code === 403 && pm.response.headers.get('Content-Type')?.includes('application/problem+json')) {",
+          "  const problem = pm.response.json();",
+          "  if (problem.detail?.toLowerCase().includes('csrf')) {",
+          "    console.error('Falha CSRF: atualize csrfToken executando Obter cookie CSRF e confirme que Cookie XSRF-TOKEN e X-XSRF-TOKEN são enviados.');",
+          "  }",
+          "}",
+          "if (pm.response.code === 429) {",
+          "  console.error(`Limite de autenticação excedido. Aguarde ${pm.response.headers.get('Retry-After') || '15 minutos'} antes de tentar novamente.`);",
+          "}",
+          "if (pm.response.code >= 200 && pm.response.code < 300 && pm.response.headers.get('Content-Type')?.includes('json')) {",
+          "  const data = pm.response.json();",
+          "  if (data.accessToken) {",
+          "    pm.environment.set('accessToken', data.accessToken);",
+          "    pm.environment.unset('challengeToken');",
+          "  }",
+          "  if (data.challengeToken) {",
+          "    pm.environment.set('challengeToken', data.challengeToken);",
+          "    pm.environment.unset('accessToken');",
+          "  }",
+          "  const name = pm.info.requestName.toLowerCase();",
+          "  if (data.id && name.includes('cadastrar paciente')) pm.collectionVariables.set('patientId', String(data.id));",
+          "  if (data.id && name.includes('criar perfil do médico')) pm.collectionVariables.set('doctorId', String(data.id));",
+          "  if (data.id && name.includes('agendar consulta')) pm.collectionVariables.set('appointmentId', String(data.id));",
+          "  if (data.id && name.includes('registrar prontuário')) pm.collectionVariables.set('recordId', String(data.id));",
+          "  if (data.id && name.includes('criar usuário')) pm.collectionVariables.set('userId', String(data.id));",
+          "}",
+          "if (pm.info.requestName.toLowerCase().includes('logout') && pm.response.code === 204) {",
+          "  pm.environment.unset('accessToken');",
+          "  pm.environment.unset('challengeToken');",
+          "  pm.environment.unset('csrfToken');",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "accessToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "csrfToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "challengeToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "bootstrapToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "email",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "password",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "role",
+      "value": "ROLE_RECEPCAO",
+      "type": "string"
+    },
+    {
+      "key": "totpCode",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "doctorId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "patientId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "appointmentId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "recordId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "date",
+      "value": "2026-12-10",
+      "type": "string"
+    },
+    {
+      "key": "appointmentStart",
+      "value": "2026-12-10T09:00:00-03:00",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Início e autenticação",
+      "item": [
+        {
+          "name": "Health check",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "url": "{{baseUrl}}/actuator/health"
+          }
+        },
+        {
+          "name": "Obter cookie CSRF",
+          "request": {
+            "method": "GET",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Execute antes de qualquer escrita. O script da coleção guarda o cookie XSRF-TOKEN em csrfToken.",
+            "url": "{{baseUrl}}/api/v1/auth/csrf"
+          }
+        },
+        {
+          "name": "Bootstrap do primeiro administrador (uma vez)",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "X-Bootstrap-Token",
+                "value": "{{bootstrapToken}}"
+              },
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Admin Demo\",\n  \"email\": \"admin.demo@example.invalid\",\n  \"cpf\": \"529.982.247-25\",\n  \"password\": \"SUBSTITUA_POR_SENHA_FORTE\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/bootstrap/admin"
+          }
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"role\": \"{{role}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Verificar código 2FA",
+          "request": {
+            "method": "POST",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challengeToken\": \"{{challengeToken}}\",\n  \"code\": \"{{totpCode}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/2fa/verify"
+          }
+        },
+        {
+          "name": "Renovar sessão",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              }
+            ],
+            "description": "Usa o cookie HttpOnly refresh_token guardado no cookie jar do Postman.",
+            "url": "{{baseUrl}}/api/v1/auth/refresh"
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/auth/logout"
+          }
+        },
+        {
+          "name": "Criar usuário (admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Médico Demo\",\n  \"email\": \"medico.demo@example.invalid\",\n  \"cpf\": \"935.411.347-80\",\n  \"password\": \"SUBSTITUA_POR_SENHA_FORTE\",\n  \"role\": \"ROLE_MEDICO\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/admin/users"
+          }
+        }
+      ]
+    },
+    {
+      "name": "01 - Pacientes e LGPD",
+      "item": [
+        {
+          "name": "Listar pacientes",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/pacientes?page=0&size=20"
+          }
+        },
+        {
+          "name": "Buscar pacientes",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/pacientes?page=0&size=20&q=Maria&ativo=true"
+          }
+        },
+        {
+          "name": "Consultar paciente por ID",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/pacientes/{{patientId}}"
+          }
+        },
+        {
+          "name": "Meu cadastro (paciente)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/pacientes/me"
+          }
+        },
+        {
+          "name": "Cadastrar paciente",
+          "request": {
+            "method": "POST",
+            "description": "Autorizado para ROLE_ADMIN e ROLE_RECEPCAO. O CPF é normalizado e único; repetir o cadastro com o mesmo CPF retorna 409 sem duplicar o registro.",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nome\": \"Paciente Demo\",\n  \"cpf\": \"529.982.247-25\",\n  \"dataNascimento\": \"1990-05-12\",\n  \"telefone\": \"+55 11 99999-1234\",\n  \"email\": \"paciente.demo@example.invalid\",\n  \"endereco\": {\n    \"logradouro\": \"Rua de Teste\",\n    \"numero\": \"10\",\n    \"complemento\": \"\",\n    \"bairro\": \"Centro\",\n    \"cidade\": \"São Paulo\",\n    \"estado\": \"SP\",\n    \"cep\": \"01310-100\"\n  },\n  \"responsavelLegalNome\": null,\n  \"responsavelLegalCpf\": null,\n  \"consentimentoAceito\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/pacientes"
+          }
+        },
+        {
+          "name": "Atualizar paciente",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nome\": \"Paciente Demo Atualizado\",\n  \"cpf\": \"529.982.247-25\",\n  \"dataNascimento\": \"1990-05-12\",\n  \"telefone\": \"+55 11 99999-1234\",\n  \"email\": \"paciente.demo@example.invalid\",\n  \"endereco\": {\n    \"logradouro\": \"Rua de Teste\",\n    \"numero\": \"10\",\n    \"complemento\": \"\",\n    \"bairro\": \"Centro\",\n    \"cidade\": \"São Paulo\",\n    \"estado\": \"SP\",\n    \"cep\": \"01310-100\"\n  },\n  \"responsavelLegalNome\": null,\n  \"responsavelLegalCpf\": null\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/pacientes/{{patientId}}"
+          }
+        },
+        {
+          "name": "Registrar consentimento (admin/recepção)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"aceito\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/pacientes/{{patientId}}/consentimento"
+          }
+        },
+        {
+          "name": "Registrar meu consentimento (paciente)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"aceito\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/pacientes/me/consentimento"
+          }
+        },
+        {
+          "name": "Inativar paciente",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/pacientes/{{patientId}}"
+          }
+        },
+        {
+          "name": "Consultar auditoria LGPD (admin)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/auditoria/pacientes?page=0&size=50"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Médicos e disponibilidade",
+      "item": [
+        {
+          "name": "Listar médicos",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/medicos"
+          }
+        },
+        {
+          "name": "Criar perfil do médico",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"usuarioId\": {{userId}},\n  \"crm\": \"CRM-DEMO-001\",\n  \"especialidade\": \"Clínica Médica\",\n  \"valorConsulta\": 200.00,\n  \"percentualRepasse\": 70.00\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/medicos"
+          }
+        },
+        {
+          "name": "Definir disponibilidade semanal",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"horarios\": [\n    {\n      \"diaSemana\": 1,\n      \"horaInicio\": \"08:00\",\n      \"horaFim\": \"12:00\"\n    }\n  ]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/medicos/{{doctorId}}/disponibilidade"
+          }
+        },
+        {
+          "name": "Consultar horários por data",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/medicos/{{doctorId}}/disponibilidade?data={{date}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Agenda e consultas",
+      "item": [
+        {
+          "name": "Listar consultas no período",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/consultas?inicio={{date}}&fim={{date}}"
+          }
+        },
+        {
+          "name": "Agendar consulta",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pacienteId\": {{patientId}},\n  \"medicoId\": {{doctorId}},\n  \"inicio\": \"{{appointmentStart}}\",\n  \"modalidade\": \"PARTICULAR\",\n  \"observacoes\": \"Agendamento de demonstração\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/consultas"
+          }
+        },
+        {
+          "name": "Cancelar consulta",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"justificativa\": \"Cancelamento de demonstração\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/consultas/{{appointmentId}}/cancelamento"
+          }
+        },
+        {
+          "name": "Atualizar status da consulta",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"CONFIRMADA\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/consultas/{{appointmentId}}/status"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Prontuários",
+      "item": [
+        {
+          "name": "Listar meus prontuários",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/prontuarios"
+          }
+        },
+        {
+          "name": "Consultar prontuário por ID",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/prontuarios/{{recordId}}"
+          }
+        },
+        {
+          "name": "Consultar prontuário por consulta",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/prontuarios/consulta/{{appointmentId}}"
+          }
+        },
+        {
+          "name": "Registrar prontuário",
+          "request": {
+            "method": "POST",
+            "description": "Requer uma consulta CONFIRMADA cujo horário de atendimento já terminou. Use somente consulta de demonstração e dados fictícios.",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"consultaId\": {{appointmentId}},\n  \"queixaPrincipal\": \"Queixa fictícia de demonstração\",\n  \"anamnese\": \"Anamnese fictícia, sem dados reais\",\n  \"exameFisico\": \"Exame fictício\",\n  \"diagnosticoCid10\": \"R51\",\n  \"condutaMedica\": \"Conduta fictícia de demonstração\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/prontuarios"
+          }
+        },
+        {
+          "name": "Adicionar adendo",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"texto\": \"Adendo fictício de demonstração\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/prontuarios/{{recordId}}/adendos"
+          }
+        },
+        {
+          "name": "Criar prescrição",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"medicamento\": \"Medicamento fictício\",\n  \"instrucoes\": \"Instruções fictícias de teste\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/prontuarios/{{recordId}}/prescricoes"
+          }
+        },
+        {
+          "name": "Solicitar exame",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"exame\": \"Exame fictício\",\n  \"indicacao\": \"Indicação de demonstração\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/prontuarios/{{recordId}}/exames"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Financeiro e dashboard",
+      "item": [
+        {
+          "name": "Resumo do caixa",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/financeiro/caixa?data={{date}}"
+          }
+        },
+        {
+          "name": "Registrar pagamento",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-XSRF-TOKEN",
+                "value": "{{csrfToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"consultaId\": {{appointmentId}},\n  \"formaPagamento\": \"PIX\",\n  \"valor\": 200.00,\n  \"observacoes\": \"Pagamento de demonstração\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/financeiro/pagamentos"
+          }
+        },
+        {
+          "name": "Consultar repasses",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/financeiro/repasses?inicio={{date}}&fim={{date}}"
+          }
+        },
+        {
+          "name": "Dashboard do dia",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/dashboard?data={{date}}"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -14,7 +14,7 @@ public record PatientCreateRequest(
         @NotBlank @Size(max = 150) String nome,
         @NotBlank @Pattern(regexp = "(\\d{11}|\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2})") String cpf,
         @NotNull @Past LocalDate dataNascimento,
-        @NotBlank @Pattern(regexp = "\\+?[0-9\\s().-]{10,20}") String telefone,
+        @NotBlank @Pattern(regexp = "(?=.{10,20}$)(?=(?:\\D*\\d){10,15}\\D*$)\\+?[0-9\\s().-]+") String telefone,
         @Email @Size(max = 150) String email,
         @NotNull @Valid PatientAddressRequest endereco,
         @Size(max = 150) String responsavelLegalNome,

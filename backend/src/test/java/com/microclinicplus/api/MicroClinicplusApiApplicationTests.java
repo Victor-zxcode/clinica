@@ -141,9 +141,53 @@ class MicroClinicplusApiApplicationTests {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(loginBody("ROLE_ADMIN")))
 				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.title").value("Validação de segurança falhou"))
 				.andExpect(jsonPath("$.status").value(403))
 				.andExpect(jsonPath("$.detail").value(
-						"Token CSRF ausente ou inválido. Atualize a página e tente novamente."));
+						"Token CSRF ausente ou inválido. Atualize o token CSRF e tente novamente."));
+	}
+
+	@Test
+	void unauthenticatedAndInvalidBearerRequestsReturnActionableProblemDetails() throws Exception {
+		mockMvc.perform(get("/api/v1/pacientes"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.title").value("Não autenticado"))
+				.andExpect(jsonPath("$.detail").value(
+						"Sessão ausente, inválida ou expirada. Faça login novamente."));
+
+		mockMvc.perform(get("/api/v1/pacientes")
+						.header("Authorization", "Bearer invalid-token"))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.title").value("Token de acesso inválido"))
+				.andExpect(jsonPath("$.detail").value(
+						"O token de acesso é inválido ou expirou. Faça login novamente."));
+	}
+
+	@Test
+	void invalidLoginPayloadExplainsWhichFieldsNeedCorrection() throws Exception {
+		mockMvc.perform(post("/api/v1/auth/login")
+						.with(csrf())
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"email":"","password":"","role":null}
+								"""))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.title").value("Dados inválidos"))
+				.andExpect(jsonPath("$.errors.email").value("é obrigatório."))
+				.andExpect(jsonPath("$.errors.password").value("é obrigatório."))
+				.andExpect(jsonPath("$.errors.role").value("é obrigatório."));
+	}
+
+	@Test
+	void malformedJsonReturnsActionableProblemDetail() throws Exception {
+		mockMvc.perform(post("/api/v1/auth/login")
+						.with(csrf())
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"email\":"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.title").value("Corpo da requisição inválido"))
+				.andExpect(jsonPath("$.detail").value(
+						"O JSON está malformado ou contém campos em formato incompatível. Confira nomes, tipos e valores."));
 	}
 
 	@Test
@@ -435,7 +479,21 @@ class MicroClinicplusApiApplicationTests {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content(patientBody("52998224725", "1990-05-12", false, null, null)))
 				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.status").value(409));
+				.andExpect(jsonPath("$.status").value(409))
+				.andExpect(jsonPath("$.detail").value("Já existe um cadastro com este CPF."));
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM tb_pacientes "
+						+ "WHERE regexp_replace(cpf, '[^0-9]', '', 'g') = ?",
+				Integer.class,
+				"52998224725")).isEqualTo(1);
+
+		mockMvc.perform(get("/api/v1/pacientes")
+						.param("q", "529982")
+						.with(user("reception@example.test")
+								.authorities(new SimpleGrantedAuthority(Role.ROLE_RECEPCAO.name()))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.totalElements").value(1));
 	}
 
 	@Test
@@ -443,6 +501,15 @@ class MicroClinicplusApiApplicationTests {
 		createActor("reception@example.test", "111.222.333-44", Role.ROLE_RECEPCAO);
 		var receptionist = user("reception@example.test")
 				.authorities(new SimpleGrantedAuthority(Role.ROLE_RECEPCAO.name()));
+
+		mockMvc.perform(post("/api/v1/pacientes")
+						.with(csrf())
+						.with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(patientBody("529.982.247-25", "1990-05-12", true, null, null)
+								.replace("\"numero\": \"42\"", "\"numero\": \"42A\"")))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.errors['endereco.numero']").exists());
 
 		mockMvc.perform(post("/api/v1/pacientes")
 						.with(csrf())

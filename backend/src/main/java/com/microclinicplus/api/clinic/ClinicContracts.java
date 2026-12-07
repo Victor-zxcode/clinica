@@ -9,9 +9,13 @@ import java.util.List;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 public final class ClinicContracts {
@@ -20,15 +24,15 @@ public final class ClinicContracts {
     }
 
     public record DoctorRequest(
-            @NotNull Long usuarioId,
+            @NotNull @Positive Long usuarioId,
             @NotBlank @Size(max = 20) String crm,
             @NotBlank @Size(max = 100) String especialidade,
-            @NotNull @DecimalMin("0.00") BigDecimal valorConsulta,
+            @NotNull @DecimalMin("0.00") @DecimalMax("99999999.99") @Digits(integer = 8, fraction = 2) BigDecimal valorConsulta,
             @NotNull @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal percentualRepasse) {
     }
 
     public record AvailabilitySlotRequest(
-            @NotNull Integer diaSemana,
+            @NotNull @Min(1) @Max(7) Integer diaSemana,
             @NotNull LocalTime horaInicio,
             @NotNull LocalTime horaFim) {
     }
@@ -37,8 +41,8 @@ public final class ClinicContracts {
     }
 
     public record AppointmentRequest(
-            @NotNull Long pacienteId,
-            @NotNull Long medicoId,
+            @NotNull @Positive Long pacienteId,
+            @NotNull @Positive Long medicoId,
             @NotNull OffsetDateTime inicio,
             @NotBlank @Pattern(regexp = "PARTICULAR|CONVENIO") String modalidade,
             @Size(max = 2000) String observacoes) {
@@ -52,10 +56,11 @@ public final class ClinicContracts {
     }
 
     public record MedicalRecordRequest(
-            @NotNull Long consultaId,
+            @NotNull @Positive Long consultaId,
             @NotBlank @Size(max = 3000) String queixaPrincipal,
             @NotBlank @Size(max = 12000) String anamnese,
             @Size(max = 12000) String exameFisico,
+            @Pattern(regexp = "(|[A-Za-z][0-9][A-Za-z0-9](\\.[A-Za-z0-9]{1,4})?)")
             @Size(max = 10) String diagnosticoCid10,
             @NotBlank @Size(max = 12000) String condutaMedica) {
     }
@@ -74,9 +79,9 @@ public final class ClinicContracts {
     }
 
     public record PaymentRequest(
-            @NotNull Long consultaId,
+            @NotNull @Positive Long consultaId,
             @NotBlank @Pattern(regexp = "PIX|CARTAO_CREDITO|CARTAO_DEBITO|DINHEIRO|CONVENIO") String formaPagamento,
-            @NotNull @DecimalMin(value = "0.01") BigDecimal valor,
+            @NotNull @DecimalMin(value = "0.01") @DecimalMax("99999999.99") @Digits(integer = 8, fraction = 2) BigDecimal valor,
             @Size(max = 1000) String observacoes) {
     }
 

@@ -14,9 +14,11 @@ import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+
+import com.microclinicplus.api.config.ApiProblemWriter;
 
 @Component
 public class LoginRateLimitFilter extends OncePerRequestFilter {
@@ -30,9 +32,11 @@ public class LoginRateLimitFilter extends OncePerRequestFilter {
             Long.class);
 
     private final StringRedisTemplate redis;
+    private final ApiProblemWriter problemWriter;
 
-    public LoginRateLimitFilter(StringRedisTemplate redis) {
+    public LoginRateLimitFilter(StringRedisTemplate redis, ApiProblemWriter problemWriter) {
         this.redis = redis;
+        this.problemWriter = problemWriter;
     }
 
     @Override
@@ -53,12 +57,14 @@ public class LoginRateLimitFilter extends OncePerRequestFilter {
         Long count = redis.execute(INCREMENT_SCRIPT, java.util.List.of(key), Long.toString(WINDOW.toSeconds()));
         if (count != null && count > MAX_REQUESTS) {
             long secondsRemaining = Math.max(1, redis.getExpire(key));
-            response.setStatus(429);
+            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
             response.setHeader("Retry-After", Long.toString(secondsRemaining));
-            response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-            response.getWriter().write(
-                    "{\"status\":429,\"detail\":\"Limite de tentativas atingido. Tente novamente mais tarde.\"}");
+            problemWriter.write(
+                    request,
+                    response,
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "Limite de tentativas excedido",
+                    "Muitas tentativas de autenticação. Aguarde antes de tentar novamente.");
             return;
         }
         filterChain.doFilter(request, response);

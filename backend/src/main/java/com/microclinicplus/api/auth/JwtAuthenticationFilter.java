@@ -11,7 +11,10 @@ import jakarta.servlet.http.HttpServletResponse;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 
+import com.microclinicplus.api.config.ApiProblemWriter;
+
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -22,9 +25,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final AccessTokenService accessTokens;
+    private final ApiProblemWriter problemWriter;
 
-    public JwtAuthenticationFilter(AccessTokenService accessTokens) {
+    public JwtAuthenticationFilter(AccessTokenService accessTokens, ApiProblemWriter problemWriter) {
         this.accessTokens = accessTokens;
+        this.problemWriter = problemWriter;
     }
 
     @Override
@@ -49,7 +54,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             } catch (JwtException | IllegalArgumentException exception) {
                 SecurityContextHolder.clearContext();
-                response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Token de acesso inválido.");
+                problemWriter.write(
+                        request,
+                        response,
+                        HttpStatus.UNAUTHORIZED,
+                        "Token de acesso inválido",
+                        "O token de acesso é inválido ou expirou. Faça login novamente.");
                 return;
             }
         }

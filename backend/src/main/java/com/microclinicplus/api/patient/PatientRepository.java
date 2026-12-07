@@ -13,16 +13,28 @@ public interface PatientRepository extends JpaRepository<Patient, Long> {
             nativeQuery = true)
     Optional<Patient> findByNormalizedCpf(@Param("cpf") String cpf);
 
-    @Query("""
-            SELECT patient FROM Patient patient
-            WHERE (:active IS NULL OR patient.ativo = :active)
+    @Query(value = """
+            SELECT * FROM tb_pacientes
+            WHERE (:active IS NULL OR ativo = :active)
               AND (:term = ''
-                   OR LOWER(patient.nome) LIKE LOWER(CONCAT('%', :term, '%'))
-                   OR patient.cpf LIKE CONCAT('%', :term, '%')
-                   OR LOWER(patient.email) LIKE LOWER(CONCAT('%', :term, '%')))
-            """)
+                   OR LOWER(nome) LIKE LOWER(CONCAT('%', :term, '%'))
+                   OR cpf LIKE CONCAT('%', :term, '%')
+                   OR regexp_replace(cpf, '[^0-9]', '', 'g') LIKE CONCAT('%', :cpfDigits, '%')
+                   OR LOWER(email) LIKE LOWER(CONCAT('%', :term, '%')))
+            """,
+            countQuery = """
+            SELECT COUNT(*) FROM tb_pacientes
+            WHERE (:active IS NULL OR ativo = :active)
+              AND (:term = ''
+                   OR LOWER(nome) LIKE LOWER(CONCAT('%', :term, '%'))
+                   OR cpf LIKE CONCAT('%', :term, '%')
+                   OR regexp_replace(cpf, '[^0-9]', '', 'g') LIKE CONCAT('%', :cpfDigits, '%')
+                   OR LOWER(email) LIKE LOWER(CONCAT('%', :term, '%')))
+            """,
+            nativeQuery = true)
     Page<Patient> search(
             @Param("term") String term,
+            @Param("cpfDigits") String cpfDigits,
             @Param("active") Boolean active,
             Pageable pageable);
 

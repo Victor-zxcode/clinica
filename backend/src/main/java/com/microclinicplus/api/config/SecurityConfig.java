@@ -2,6 +2,7 @@ package com.microclinicplus.api.config;
 
 import com.microclinicplus.api.auth.JwtAuthenticationFilter;
 import com.microclinicplus.api.auth.LoginRateLimitFilter;
+import com.microclinicplus.api.config.ApiProblemWriter;
 
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -21,7 +22,6 @@ import org.springframework.security.web.csrf.CsrfTokenRequestHandler;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CsrfException;
 
@@ -34,6 +34,7 @@ public class SecurityConfig {
             HttpSecurity http,
             JwtAuthenticationFilter jwtAuthenticationFilter,
             LoginRateLimitFilter loginRateLimitFilter,
+            ApiProblemWriter problemWriter,
             @Value("${app.auth.secure-cookies:false}") boolean secureCookies) throws Exception {
         CookieCsrfTokenRepository csrfTokenRepository = csrfTokenRepository(secureCookies);
         CsrfTokenRequestHandler csrfTokenRequestHandler = new SpaCsrfTokenRequestHandler();
@@ -47,17 +48,23 @@ public class SecurityConfig {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(exceptions -> exceptions
-                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+                        .authenticationEntryPoint((request, response, exception) ->
+                                problemWriter.write(
+                                        request,
+                                        response,
+                                        HttpStatus.UNAUTHORIZED,
+                                        "Não autenticado",
+                                        "Sessão ausente, inválida ou expirada. Faça login novamente."))
                         .accessDeniedHandler((request, response, exception) -> {
                             boolean csrfRejected = exception instanceof CsrfException;
-                            response.setStatus(HttpStatus.FORBIDDEN.value());
-                            response.setContentType("application/problem+json");
-                            response.setCharacterEncoding(java.nio.charset.StandardCharsets.UTF_8.name());
-                            response.getWriter().write(csrfRejected
-                                    ? "{\"type\":\"about:blank\",\"title\":\"Forbidden\",\"status\":403,"
-                                            + "\"detail\":\"Token CSRF ausente ou inválido. Atualize a página e tente novamente.\"}"
-                                    : "{\"type\":\"about:blank\",\"title\":\"Forbidden\",\"status\":403,"
-                                            + "\"detail\":\"Você não tem permissão para esta ação.\"}");
+                            problemWriter.write(
+                                    request,
+                                    response,
+                                    HttpStatus.FORBIDDEN,
+                                    csrfRejected ? "Validação de segurança falhou" : "Acesso negado",
+                                    csrfRejected
+                                            ? "Token CSRF ausente ou inválido. Atualize o token CSRF e tente novamente."
+                                            : "Seu perfil não tem permissão para realizar esta ação.");
                         }))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(

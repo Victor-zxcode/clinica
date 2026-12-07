@@ -418,6 +418,7 @@ function App() {
                         id="email"
                         name="email"
                         type="email"
+                        maxLength={150}
                         autoComplete="username"
                         placeholder="nome@clinica.com.br"
                         aria-describedby="email-error"
@@ -440,6 +441,7 @@ function App() {
                         id="password"
                         name="password"
                         type={showPassword ? 'text' : 'password'}
+                        maxLength={128}
                         autoComplete="current-password"
                         placeholder="Digite sua senha"
                         aria-describedby="password-error caps-lock"
