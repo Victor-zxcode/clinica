@@ -13,14 +13,21 @@ troque todos os valores `replace-with-*` por segredos locais:
 Copy-Item .env.example .env
 ```
 
-`MEDICAL_DATA_KEY` deve ser uma chave Base64 própria de 32 bytes. Gere uma com:
+`MEDICAL_DATA_KEY` e `TOTP_ENCRYPTION_KEY` devem ser chaves Base64 independentes
+de 32 bytes. Gere cada uma separadamente com:
 
 ```powershell
 [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 ```
 
-Mantenha a chave protegida e estável enquanto houver prontuários no banco; sem
-ela, os textos clínicos gravados não podem ser descriptografados.
+Não reutilize uma chave para os dois usos. Mantenha ambas fora do repositório,
+em um gerenciador de segredos com acesso restrito, e preserve cópias de
+recuperação protegidas e independentes do backup do banco. `MEDICAL_DATA_KEY`
+deve permanecer estável enquanto houver prontuários cifrados; `TOTP_ENCRYPTION_KEY`
+deve permanecer estável enquanto houver segredos TOTP armazenados. A perda ou
+substituição de qualquer uma impede a leitura dos dados cifrados com ela.
+Inclua as duas chaves no procedimento de recuperação do banco e teste
+periodicamente a restauração em ambiente isolado antes de liberar o serviço.
 
 1. Inicie os serviços:
 
@@ -39,6 +46,7 @@ ela, os textos clínicos gravados não podem ser descriptografados.
    $env:DATABASE_PASSWORD = (Get-Content .env | Where-Object { $_ -match '^DATABASE_PASSWORD=' } | Select-Object -First 1) -replace '^DATABASE_PASSWORD=', ''
    $env:JWT_SECRET = (Get-Content .env | Where-Object { $_ -match '^JWT_SECRET=' } | Select-Object -First 1) -replace '^JWT_SECRET=', ''
    $env:MEDICAL_DATA_KEY = (Get-Content .env | Where-Object { $_ -match '^MEDICAL_DATA_KEY=' } | Select-Object -First 1) -replace '^MEDICAL_DATA_KEY=', ''
+   $env:TOTP_ENCRYPTION_KEY = (Get-Content .env | Where-Object { $_ -match '^TOTP_ENCRYPTION_KEY=' } | Select-Object -First 1) -replace '^TOTP_ENCRYPTION_KEY=', ''
    $env:BOOTSTRAP_TOKEN = (Get-Content .env | Where-Object { $_ -match '^BOOTSTRAP_TOKEN=' } | Select-Object -First 1) -replace '^BOOTSTRAP_TOKEN=', ''
    .\backend\mvnw.cmd -f backend\pom.xml spring-boot:run
    ```
@@ -155,8 +163,11 @@ O agendamento valida consentimento ativo, disponibilidade, horário futuro,
 intervalo de 30 minutos, sobreposição concorrente e débitos particulares
 pendentes. A regra de conflito também é garantida por constraint no PostgreSQL.
 O prontuário finalizado é imutável; correções são adendos. Os campos clínicos
-são cifrados com AES-256-GCM usando `MEDICAL_DATA_KEY`. Caixa e repasse usam os
-pagamentos e atendimentos efetivamente registrados.
+são cifrados com AES-256-GCM usando `MEDICAL_DATA_KEY`; segredos TOTP também são
+cifrados com AES-GCM, usando a chave independente `TOTP_ENCRYPTION_KEY`. A API
+migra segredos TOTP legados durante a inicialização e não inicia se não puder
+validar ou migrar os valores armazenados. Caixa e repasse usam os pagamentos e
+atendimentos efetivamente registrados.
 
 Para criar e testar uma consulta: crie um médico por `POST /api/v1/admin/users`,
 cadastre seu perfil em `POST /api/v1/medicos`, defina horários semanais,

@@ -25,10 +25,15 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final AccessTokenService accessTokens;
+    private final UserAccountRepository users;
     private final ApiProblemWriter problemWriter;
 
-    public JwtAuthenticationFilter(AccessTokenService accessTokens, ApiProblemWriter problemWriter) {
+    public JwtAuthenticationFilter(
+            AccessTokenService accessTokens,
+            UserAccountRepository users,
+            ApiProblemWriter problemWriter) {
         this.accessTokens = accessTokens;
+        this.users = users;
         this.problemWriter = problemWriter;
     }
 
@@ -46,11 +51,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 if (email == null || role == null) {
                     throw new JwtException("Required claims are missing");
                 }
-                Role.valueOf(role);
+                Role tokenRole = Role.valueOf(role);
+                UserAccount user = users.findByEmailIgnoreCase(email)
+                        .orElseThrow(() -> new JwtException("Token account does not exist"));
+                if (!user.isAtivo() || user.getRole() != tokenRole) {
+                    throw new JwtException("Token no longer matches the account state");
+                }
                 var authentication = new UsernamePasswordAuthenticationToken(
-                        email,
+                        user.getEmail(),
                         null,
-                        List.of(new SimpleGrantedAuthority(role)));
+                        List.of(new SimpleGrantedAuthority(user.getRole().name())));
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             } catch (JwtException | IllegalArgumentException exception) {
                 SecurityContextHolder.clearContext();

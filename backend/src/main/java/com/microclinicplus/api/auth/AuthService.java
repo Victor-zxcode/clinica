@@ -32,6 +32,7 @@ public class AuthService {
     private final RefreshTokenSessionRepository sessions;
     private final PasswordEncoder passwordEncoder;
     private final AccessTokenService accessTokens;
+    private final TotpSecretCipher totpSecretCipher;
     private final GoogleAuthenticator authenticator;
     private final Clock clock;
     private final SecureRandom secureRandom = new SecureRandom();
@@ -42,11 +43,13 @@ public class AuthService {
             RefreshTokenSessionRepository sessions,
             PasswordEncoder passwordEncoder,
             AccessTokenService accessTokens,
+            TotpSecretCipher totpSecretCipher,
             Clock clock) {
         this.users = users;
         this.sessions = sessions;
         this.passwordEncoder = passwordEncoder;
         this.accessTokens = accessTokens;
+        this.totpSecretCipher = totpSecretCipher;
         this.clock = clock;
         this.authenticator = new GoogleAuthenticator();
         this.dummyPasswordHash = passwordEncoder.encode(Base64.getEncoder().encodeToString(randomBytes()));
@@ -109,7 +112,13 @@ public class AuthService {
         }
 
         int code = Integer.parseInt(request.code());
-        if (!authenticator.authorize(user.getSegredoTotp2fa(), code)) {
+        String totpSecret;
+        try {
+            totpSecret = totpSecretCipher.decrypt(user.getSegredoTotp2fa());
+        } catch (IllegalStateException exception) {
+            throw invalidCredentials();
+        }
+        if (!authenticator.authorize(totpSecret, code)) {
             throw invalidCredentials();
         }
 

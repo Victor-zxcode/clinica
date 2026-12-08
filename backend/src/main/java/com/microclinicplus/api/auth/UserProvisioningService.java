@@ -23,6 +23,7 @@ public class UserProvisioningService {
     private final PasswordEncoder passwordEncoder;
     private final JdbcTemplate jdbcTemplate;
     private final PatientRepository patients;
+    private final TotpSecretCipher totpSecretCipher;
     private final GoogleAuthenticator authenticator = new GoogleAuthenticator();
     private final byte[] bootstrapTokenHash;
 
@@ -31,11 +32,13 @@ public class UserProvisioningService {
             PasswordEncoder passwordEncoder,
             JdbcTemplate jdbcTemplate,
             PatientRepository patients,
+            TotpSecretCipher totpSecretCipher,
             @Value("${app.auth.bootstrap-token:}") String bootstrapToken) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
         this.patients = patients;
+        this.totpSecretCipher = totpSecretCipher;
         if (bootstrapToken != null && !bootstrapToken.isBlank() && bootstrapToken.length() < 32) {
             throw new IllegalStateException("BOOTSTRAP_TOKEN must contain at least 32 characters.");
         }
@@ -109,13 +112,13 @@ public class UserProvisioningService {
         user.setAtivo(true);
         user.setExige2fa(role.requiresTwoFactor());
         if (role.requiresTwoFactor()) {
-            user.setSegredoTotp2fa(authenticator.createCredentials().getKey());
+            user.setSegredoTotp2fa(totpSecretCipher.encrypt(authenticator.createCredentials().getKey()));
         }
         return users.save(user);
     }
 
     private ProvisionedUserResponse response(UserAccount user) {
-        String secret = user.getSegredoTotp2fa();
+        String secret = totpSecretCipher.decrypt(user.getSegredoTotp2fa());
         String uri = secret == null ? null : "otpauth://totp/"
                 + UriUtils.encodePathSegment(TOTP_ISSUER + ":" + user.getEmail(), StandardCharsets.UTF_8)
                 + "?secret=" + secret

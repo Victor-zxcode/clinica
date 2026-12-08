@@ -44,7 +44,7 @@ public class UserAccount {
     @Column(name = "exige_2fa", nullable = false)
     private boolean exige2fa;
 
-    @Column(name = "segredo_totp_2fa", length = 100)
+    @Column(name = "segredo_totp_2fa", length = 255)
     private String segredoTotp2fa;
 
     @Column(name = "tentativas_login_falhas", nullable = false)

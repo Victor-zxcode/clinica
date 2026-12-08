@@ -1,7 +1,10 @@
 package com.microclinicplus.api;
 
 import com.microclinicplus.api.auth.RefreshTokenSessionRepository;
+import com.microclinicplus.api.auth.AccessTokenService;
 import com.microclinicplus.api.auth.Role;
+import com.microclinicplus.api.auth.TotpSecretCipher;
+import com.microclinicplus.api.auth.TotpSecretMigration;
 import com.microclinicplus.api.auth.UserAccount;
 import com.microclinicplus.api.auth.UserAccountRepository;
 import com.microclinicplus.api.patient.PatientAudit;
@@ -45,7 +48,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
 		"app.auth.bootstrap-token=test-bootstrap-token-that-is-at-least-thirty-two-characters",
 		"app.jwt.secret=test-signing-secret-that-is-long-enough-for-tests",
-		"app.medical-data.key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+		"app.medical-data.key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"app.totp.encryption-key=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
 })
 @AutoConfigureMockMvc
 class MicroClinicplusApiApplicationTests {
@@ -55,6 +59,9 @@ class MicroClinicplusApiApplicationTests {
 
 	@Autowired
 	private UserAccountRepository users;
+
+	@Autowired
+	private AccessTokenService accessTokens;
 
 	@Autowired
 	private RefreshTokenSessionRepository sessions;
@@ -67,6 +74,12 @@ class MicroClinicplusApiApplicationTests {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private TotpSecretCipher totpSecretCipher;
+
+	@Autowired
+	private TotpSecretMigration totpSecretMigration;
 
 	@Autowired
 	private PatientAuditRepository patientAudits;
@@ -161,6 +174,51 @@ class MicroClinicplusApiApplicationTests {
 				.andExpect(jsonPath("$.title").value("Token de acesso inválido"))
 				.andExpect(jsonPath("$.detail").value(
 						"O token de acesso é inválido ou expirou. Faça login novamente."));
+	}
+
+	@Test
+	void acceptsAccessTokenWhenCurrentAccountIsActiveAndRoleMatches() throws Exception {
+		UserAccount user = createUser(Role.ROLE_RECEPCAO, false);
+		String token = accessTokens.issueAccessToken(user);
+
+		mockMvc.perform(get("/api/v1/pacientes").header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk());
+	}
+
+	@Test
+	void rejectsAccessTokenImmediatelyAfterAccountIsDeactivated() throws Exception {
+		UserAccount user = createUser(Role.ROLE_RECEPCAO, false);
+		String token = accessTokens.issueAccessToken(user);
+		user.setAtivo(false);
+		users.saveAndFlush(user);
+
+		mockMvc.perform(get("/api/v1/pacientes").header("Authorization", "Bearer " + token))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.title").value("Token de acesso inválido"));
+	}
+
+	@Test
+	void rejectsAccessTokenImmediatelyAfterAccountIsRemoved() throws Exception {
+		UserAccount user = createUser(Role.ROLE_RECEPCAO, false);
+		String token = accessTokens.issueAccessToken(user);
+		users.delete(user);
+		users.flush();
+
+		mockMvc.perform(get("/api/v1/pacientes").header("Authorization", "Bearer " + token))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.title").value("Token de acesso inválido"));
+	}
+
+	@Test
+	void rejectsAccessTokenImmediatelyAfterCurrentRoleChanges() throws Exception {
+		UserAccount user = createUser(Role.ROLE_RECEPCAO, false);
+		String token = accessTokens.issueAccessToken(user);
+		user.setRole(Role.ROLE_PACIENTE);
+		users.saveAndFlush(user);
+
+		mockMvc.perform(get("/api/v1/pacientes").header("Authorization", "Bearer " + token))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.title").value("Token de acesso inválido"));
 	}
 
 	@Test
@@ -273,7 +331,7 @@ class MicroClinicplusApiApplicationTests {
 	void administratorMustCompleteTwoFactorBeforeReceivingAnAccessToken() throws Exception {
 		UserAccount admin = createUser(Role.ROLE_ADMIN, true);
 		var credentials = new GoogleAuthenticator().createCredentials();
-		admin.setSegredoTotp2fa(credentials.getKey());
+		admin.setSegredoTotp2fa(totpSecretCipher.encrypt(credentials.getKey()));
 		users.save(admin);
 
 		String challenge = mockMvc.perform(post("/api/v1/auth/login")
@@ -326,6 +384,15 @@ class MicroClinicplusApiApplicationTests {
 				.getContentAsString();
 		var json = com.fasterxml.jackson.databind.json.JsonMapper.builder().build().readTree(bootstrapResponse);
 		String totpSecret = json.get("totpSecret").asText();
+		String storedTotpSecret = jdbcTemplate.queryForObject(
+				"SELECT segredo_totp_2fa FROM tb_usuarios WHERE email = ?",
+				String.class,
+				"admin@example.test");
+		org.assertj.core.api.Assertions.assertThat(storedTotpSecret)
+				.startsWith("totp:v1:")
+				.doesNotContain(totpSecret);
+		org.assertj.core.api.Assertions.assertThat(totpSecretCipher.decrypt(storedTotpSecret))
+				.isEqualTo(totpSecret);
 
 		mockMvc.perform(post("/api/v1/bootstrap/admin")
 						.with(csrf())
@@ -402,6 +469,40 @@ class MicroClinicplusApiApplicationTests {
 								{"name":"Outra Pessoa","email":"other@example.test","cpf":"111.222.333-44","password":"outra-senha-segura-123","role":"ROLE_RECEPCAO"}
 								"""))
 				.andExpect(status().isForbidden());
+	}
+
+	@Test
+	void migratesLegacyTotpSecretIdempotentlyAndRejectsUnreadableCiphertext() {
+		UserAccount user = createUser(Role.ROLE_ADMIN, true);
+		String legacySecret = new GoogleAuthenticator().createCredentials().getKey();
+		jdbcTemplate.update(
+				"UPDATE tb_usuarios SET segredo_totp_2fa = ? WHERE id = ?",
+				legacySecret,
+				user.getId());
+
+		totpSecretMigration.migrateLegacySecrets();
+		String migratedSecret = jdbcTemplate.queryForObject(
+				"SELECT segredo_totp_2fa FROM tb_usuarios WHERE id = ?",
+				String.class,
+				user.getId());
+		org.assertj.core.api.Assertions.assertThat(migratedSecret)
+				.startsWith("totp:v1:")
+				.doesNotContain(legacySecret);
+		org.assertj.core.api.Assertions.assertThat(totpSecretCipher.decrypt(migratedSecret))
+				.isEqualTo(legacySecret);
+
+		totpSecretMigration.migrateLegacySecrets();
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT segredo_totp_2fa FROM tb_usuarios WHERE id = ?",
+				String.class,
+				user.getId())).isEqualTo(migratedSecret);
+
+		jdbcTemplate.update(
+				"UPDATE tb_usuarios SET segredo_totp_2fa = ? WHERE id = ?",
+				"totp:v1:invalid",
+				user.getId());
+		org.assertj.core.api.Assertions.assertThatThrownBy(totpSecretMigration::migrateLegacySecrets)
+				.isInstanceOf(IllegalStateException.class);
 	}
 
 	@Test
