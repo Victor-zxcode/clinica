@@ -19,6 +19,7 @@ import com.microclinicplus.api.auth.Role;
 import com.microclinicplus.api.auth.UserAccount;
 import com.microclinicplus.api.auth.UserAccountRepository;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -35,16 +36,22 @@ public class ClinicService {
     private final JdbcTemplate jdbc;
     private final UserAccountRepository users;
     private final MedicalDataCipher cipher;
+    private final ApplicationEventPublisher events;
+    private final RagServiceClient ragServiceClient;
     private final ZoneId clinicZone;
 
     public ClinicService(
             JdbcTemplate jdbc,
             UserAccountRepository users,
             MedicalDataCipher cipher,
+            ApplicationEventPublisher events,
+            RagServiceClient ragServiceClient,
             @Value("${app.clinic.time-zone:America/Sao_Paulo}") String clinicTimeZone) {
         this.jdbc = jdbc;
         this.users = users;
         this.cipher = cipher;
+        this.events = events;
+        this.ragServiceClient = ragServiceClient;
         this.clinicZone = ZoneId.of(clinicTimeZone);
     }
 
@@ -353,7 +360,9 @@ public class ClinicService {
                     cipher.encrypt(request.condutaMedica()));
             jdbc.update("UPDATE tb_consultas SET status = 'REALIZADA' WHERE id = ?", appointment.id());
             audit(actor.getId(), appointment.pacienteId(), "PRONTUARIO_REGISTRADO", ip);
-            return clinicalDocument(id, actor, ip);
+            ClinicalDocumentResponse document = clinicalDocument(id, actor, ip);
+            scheduleRagIndex(document);
+            return document;
         } catch (DataIntegrityViolationException exception) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Esta consulta já possui um prontuário registrado.", exception);
@@ -419,6 +428,38 @@ public class ClinicService {
     }
 
     @Transactional
+    public SemanticHistorySearchResponse searchPatientHistory(
+            long patientId,
+            String question,
+            String actorEmail,
+            String ip) {
+        UserAccount actor = requireActor(actorEmail);
+        if (actor.getRole() != Role.ROLE_MEDICO && actor.getRole() != Role.ROLE_ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Perfil sem acesso à busca semântica clínica.");
+        }
+        Boolean activePatient = jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM tb_pacientes WHERE id = ? AND ativo = TRUE)",
+                Boolean.class, patientId);
+        if (!Boolean.TRUE.equals(activePatient)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Paciente não encontrado ou inativo.");
+        }
+        if (actor.getRole() == Role.ROLE_MEDICO) {
+            Boolean assigned = jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM tb_consultas c
+                        JOIN tb_medicos m ON m.id = c.medico_id
+                        WHERE c.paciente_id = ? AND m.usuario_id = ? AND c.status <> 'CANCELADA'
+                    )
+                    """, Boolean.class, patientId, actor.getId());
+            if (!Boolean.TRUE.equals(assigned)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Paciente fora da agenda deste médico.");
+            }
+        }
+        audit(actor.getId(), patientId, "BUSCA_SEMANTICA_HISTORICO", ip);
+        return ragServiceClient.search(patientId, question);
+    }
+
+    @Transactional
     public ClinicalItemResponse addendum(long recordId, AddendumRequest request, String actorEmail, String ip) {
         UserAccount actor = requireActor(actorEmail);
         long doctorId = requireOwningDoctor(recordId, actor);
@@ -427,6 +468,7 @@ public class ClinicService {
                 VALUES (?, ?, ?) RETURNING id
                 """, Long.class, recordId, doctorId, cipher.encrypt(request.texto()));
         audit(actor.getId(), clinicalPatientId(recordId), "ADENDO_PRONTUARIO_REGISTRADO", ip);
+        scheduleRagIndex(clinicalDocument(recordId, actor, ip));
         return clinicalItem("tb_adendos_prontuario", id, cipher.decrypt(cipher.encrypt(request.texto())), null);
     }
 
@@ -443,6 +485,7 @@ public class ClinicService {
                 VALUES (?, ?, ?) RETURNING id
                 """, Long.class, recordId, cipher.encrypt(request.medicamento()), cipher.encrypt(request.instrucoes()));
         audit(actor.getId(), clinicalPatientId(recordId), "PRESCRICAO_REGISTRADA", ip);
+        scheduleRagIndex(clinicalDocument(recordId, actor, ip));
         return clinicalItem("tb_prescricoes", id, request.medicamento(), request.instrucoes());
     }
 
@@ -455,6 +498,7 @@ public class ClinicService {
                 VALUES (?, ?, ?) RETURNING id
                 """, Long.class, recordId, cipher.encrypt(request.exame()), cipher.encrypt(request.indicacao()));
         audit(actor.getId(), clinicalPatientId(recordId), "EXAME_SOLICITADO", ip);
+        scheduleRagIndex(clinicalDocument(recordId, actor, ip));
         return clinicalItem("tb_solicitacoes_exames", id, request.exame(), request.indicacao());
     }
 
@@ -633,6 +677,10 @@ public class ClinicService {
                 prescriptions,
                 exams,
                 addenda);
+    }
+
+    private void scheduleRagIndex(ClinicalDocumentResponse document) {
+        events.publishEvent(new ClinicalRecordIndexRequested(RagIndexRequest.from(document)));
     }
 
     private List<ClinicalItemResponse> clinicalItems(

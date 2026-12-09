@@ -65,6 +65,15 @@ public final class ClinicContracts {
             @NotBlank @Size(max = 12000) String condutaMedica) {
     }
 
+    public record SemanticHistorySearchRequest(@NotBlank @Size(max = 2000) String pergunta) {
+    }
+
+    public record SemanticHistorySource(long consultaId, LocalDate dataConsulta, String medicoNome) {
+    }
+
+    public record SemanticHistorySearchResponse(String resposta, List<SemanticHistorySource> fontes) {
+    }
+
     public record AddendumRequest(@NotBlank @Size(max = 12000) String texto) {
     }
 

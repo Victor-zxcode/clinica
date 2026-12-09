@@ -23,6 +23,7 @@ import {
   type Doctor,
   type Patient,
   type Payout,
+  type SemanticHistorySearchResponse,
   type TimeSlot,
 } from './clinicApi'
 import './clinic.css'
@@ -143,7 +144,7 @@ export function ClinicWorkspace({
         <div>
           <div className="clinic-brand">
             <span className="clinic-brand-mark"><Icon name="shield" /></span>
-            <span><strong>Micro-ClinicPlus</strong><small>Gestão Clínica LGPD</small></span>
+            <span><strong>Clínica</strong><small>Gestão Clínica LGPD</small></span>
             <button className="clinic-icon-button clinic-mobile-close" aria-label="Fechar menu"
               onClick={() => setMenuOpen(false)}><Icon name="close" /></button>
           </div>
@@ -170,7 +171,7 @@ export function ClinicWorkspace({
         <header className="clinic-topbar">
           <button className="clinic-icon-button clinic-menu-button" aria-label="Abrir menu"
             onClick={() => setMenuOpen(true)}><Icon name="menu" /></button>
-          <div className="clinic-breadcrumb"><span>Micro-ClinicPlus</span><span>/</span><strong>{pageTitles[page]}</strong></div>
+          <div className="clinic-breadcrumb"><span>Clínica</span><span>/</span><strong>{pageTitles[page]}</strong></div>
           <div className="clinic-topbar-right">
             <span className="clinic-avatar">{user.name.slice(0, 1).toUpperCase()}</span>
           </div>
@@ -203,7 +204,7 @@ function RestrictedPage({ onLogout, isLoggingOut }: { onLogout: () => void; isLo
 }
 
 function PageHeading({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
-  return <div className="clinic-page-heading"><div><p className="clinic-eyebrow">MICRO-CLINICPLUS</p><h1>{title}</h1>{description && <p className="clinic-subtitle">{description}</p>}</div>{action}</div>
+  return <div className="clinic-page-heading"><div><p className="clinic-eyebrow">CLÍNICA</p><h1>{title}</h1>{description && <p className="clinic-subtitle">{description}</p>}</div>{action}</div>
 }
 
 function LoadingIndicator({ label }: { label: string }) {
@@ -406,8 +407,8 @@ function AgendaPage({ role, accessToken, user }: { role: Role; accessToken: stri
         {error && <p className="clinic-notice" role="alert">{error}</p>}
         <div className="clinic-modal-actions"><button className="clinic-secondary-button" type="button" disabled={isCancelling} onClick={() => setCancellingAppointment(null)}>Voltar</button>
           <button className="clinic-danger-button" disabled={isCancelling}>{isCancelling ? 'Cancelando...' : 'Confirmar cancelamento'}</button></div>
-      </form>
-    </div>}
+        </form>
+      </div>}
   </>
 }
 
@@ -495,6 +496,7 @@ function PatientPage({
   const [editing, setEditing] = useState<Patient | null>(null)
   const [deactivating, setDeactivating] = useState<Patient | null>(null)
   const [consentTarget, setConsentTarget] = useState<Patient | null>(null)
+  const [ragPatient, setRagPatient] = useState<Patient | null>(null)
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [notice, setNotice] = useState('')
@@ -637,6 +639,7 @@ function PatientPage({
         <tbody>{patients.map((patient) => <tr key={patient.id}><td><strong>{patient.nome}</strong></td><td>{patient.cpf}</td><td>{patient.telefone}</td>
           <td><span className={`clinic-status ${patient.termoLgpdAceito ? 'confirmado' : 'pendente'}`}>{patient.termoLgpdAceito ? 'Aceito' : 'Pendente'}</span></td>
           <td><div className="clinic-patient-actions"><button className="clinic-table-action" onClick={() => { setError(''); setEditing(patient); setShowForm(true) }}>Editar</button>
+            {role === 'ROLE_ADMIN' && <button className="clinic-table-action" onClick={() => setRagPatient(patient)}>Consultar histórico IA</button>}
             {!patient.termoLgpdAceito && <button className="clinic-table-action" onClick={() => { setError(''); setConsentTarget(patient) }}>Registrar aceite</button>}
             <button className="clinic-table-action" onClick={() => setDeactivating(patient)}>Inativar</button></div></td></tr>)}</tbody>
       </table></div>
@@ -646,6 +649,13 @@ function PatientPage({
         {search.trim() && <button className="clinic-text-action" onClick={() => setSearch('')}>Limpar busca</button>}
       </div>}
     </section>
+    {ragPatient && <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRagPatient(null) }}>
+      <section className="clinic-modal clinic-rag-modal" role="dialog" aria-modal="true" aria-labelledby="rag-modal-title">
+        <div className="clinic-panel-heading"><div><p className="clinic-eyebrow">BUSCA SEMÂNTICA</p><h2 id="rag-modal-title">Histórico de {ragPatient.nome}</h2></div>
+          <button className="clinic-icon-button" type="button" aria-label="Fechar busca do histórico" onClick={() => setRagPatient(null)}><Icon name="close" /></button></div>
+        <SemanticRagPanel key={ragPatient.id} patientId={ragPatient.id} patientName={ragPatient.nome} accessToken={accessToken} />
+      </section>
+    </div>}
     {showForm && <div className="clinic-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowForm(false) }}>
       <form className="clinic-modal clinic-patient-form" role="dialog" aria-modal="true" aria-labelledby="patient-form-title" onSubmit={(event) => void submit(event)}>
       <section><div className="clinic-panel-heading"><div><h2 id="patient-form-title">{editing ? 'Editar paciente' : 'Novo paciente'}</h2></div>
@@ -813,16 +823,18 @@ function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) 
         <button className="clinic-primary-button">Finalizar e assinar prontuário</button>
       </form>}
     </section>}
-    {records.length > 0 && <section className="clinic-panel">
+    {records.length > 0 && <section className="clinic-panel clinic-record-selector">
       <label>Prontuário<select value={selectedRecordId} onChange={(event) => setSelectedRecordId(event.target.value)}>
         {records.map((item) => <option key={item.id} value={item.id}>{item.pacienteNome} — {formatDateTime(item.criadoEm)}</option>)}
       </select></label>
-      {record && <div className="clinic-record-layout">
-        <aside className="clinic-record-sidebar"><section className="clinic-panel"><p className="clinic-eyebrow">PACIENTE</p>
-          <h2>{record.pacienteNome}</h2><p>Consulta #{record.consultaId}</p><p>{record.medicoNome}</p>
-          <div className="clinic-consent-state"><Icon name="shield" /><span><strong>Prontuário finalizado</strong><small>{record.finalizadoEm && formatDateTime(record.finalizadoEm)}</small></span></div>
-        </section></aside>
+      {record && <div className={`clinic-record-layout${role === 'ROLE_MEDICO' ? ' clinic-record-with-rag' : ''}`}>
         <div className="clinic-record-main">
+          <section className="clinic-panel clinic-record-patient"><div className="clinic-record-patient-heading">
+            <div><p className="clinic-eyebrow">PRONTUÁRIO DO PACIENTE</p><h2>{record.pacienteNome}</h2>
+              <p>Consulta #{record.consultaId} · {formatDateTime(record.criadoEm)}</p></div>
+            <div className="clinic-consent-state"><Icon name="shield" /><span><strong>Prontuário finalizado</strong>
+              <small>{record.finalizadoEm && formatDateTime(record.finalizadoEm)}</small></span></div>
+          </div><p className="clinic-record-doctor">Atendimento registrado por {record.medicoNome}</p></section>
           <section className="clinic-panel clinic-field-stack"><h2>Registro clínico</h2>
             <p><strong>Queixa:</strong> {record.queixaPrincipal}</p><p><strong>Anamnese:</strong> {record.anamnese}</p>
             {record.exameFisico && <p><strong>Exame físico:</strong> {record.exameFisico}</p>}
@@ -846,12 +858,80 @@ function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) 
               <button className="clinic-secondary-button">Salvar adendo</button></form>
           </>}
         </div>
+        {role === 'ROLE_MEDICO' && <aside className="clinic-record-sidebar">
+          <SemanticRagPanel key={record.pacienteId} patientId={record.pacienteId} patientName={record.pacienteNome} accessToken={accessToken} />
+        </aside>}
       </div>}
     </section>}
     {!loading && !records.length && <section className="clinic-panel clinic-empty-finance"><Icon name="notes" />
       <h2>Nenhum prontuário registrado</h2><p>Os prontuários aparecerão após o atendimento e o registro pelo médico responsável.</p>
     </section>}
   </>
+}
+
+function SemanticRagPanel({ patientId, patientName, accessToken }: { patientId: number; patientName: string; accessToken: string }) {
+  const [question, setQuestion] = useState('')
+  const [answers, setAnswers] = useState<Array<{ question: string; result: SemanticHistorySearchResponse }>>([])
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const quickPrompts = [
+    { label: 'Checar alergias', question: 'Quais alergias estão registradas no histórico do paciente?' },
+    { label: 'Histórico de hipertensão', question: 'Há histórico de hipertensão arterial nas consultas anteriores?' },
+    { label: 'Últimos exames', question: 'Resuma os últimos exames registrados no histórico do paciente.' },
+  ]
+
+  async function ask(value: string) {
+    const trimmed = value.trim()
+    if (!trimmed || loading) return
+    setError('')
+    setLoading(true)
+    try {
+      const result = await clinicApi<SemanticHistorySearchResponse>(
+        `/api/v1/pacientes/${patientId}/ia-search`, accessToken,
+        { method: 'POST', body: { pergunta: trimmed } },
+      )
+      setAnswers((items) => [...items, { question: trimmed, result }])
+      setQuestion('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Não foi possível consultar o histórico.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void ask(question)
+  }
+
+  return <section className="clinic-panel clinic-rag-panel" aria-label={`Assistente clínico para ${patientName}`}>
+    <div className="clinic-rag-heading"><div><p className="clinic-eyebrow">ASSISTENTE CLÍNICO</p><h2>Busca no histórico</h2>
+      <p className="clinic-rag-description">Consulte registros anteriores de {patientName}; as respostas incluem referências às consultas.</p></div>
+      <span className="clinic-rag-scope"><Icon name="shield" />Histórico isolado do paciente</span></div>
+    <div className="clinic-rag-prompts" aria-label="Perguntas rápidas">
+      {quickPrompts.map((prompt) => <button className="clinic-rag-prompt" type="button" key={prompt.label}
+        disabled={loading} onClick={() => void ask(prompt.question)}>{prompt.label}</button>)}
+    </div>
+    <div className="clinic-rag-messages" aria-live="polite" aria-label="Conversa sobre o histórico do paciente">
+      {answers.length === 0 && !loading && <p className="clinic-rag-empty">Faça uma pergunta para consultar os registros anteriores deste paciente.</p>}
+      {answers.map((answer, index) => <article className="clinic-rag-exchange" key={`${index}-${answer.question}`}>
+        <p className="clinic-rag-question">{answer.question}</p>
+        <div className="clinic-rag-answer"><p>{answer.result.resposta}</p>
+          {answer.result.fontes.length > 0 && <div className="clinic-rag-sources">
+            {answer.result.fontes.map((source) => <p key={source.consultaId}>Fonte: Consulta nº {source.consultaId} · {new Intl.DateTimeFormat('pt-BR').format(new Date(`${source.dataConsulta}T12:00:00`))} · {source.medicoNome}</p>)}
+          </div>}
+        </div>
+      </article>)}
+    </div>
+    {loading && <p className="clinic-rag-loading" role="status">Consultando histórico...</p>}
+    {error && <p className="clinic-notice" role="alert">{error}</p>}
+    <form className="clinic-rag-input" onSubmit={submit}>
+      <input type="text" maxLength={2000} value={question} onChange={(event) => setQuestion(event.target.value)}
+        placeholder="Pergunte sobre o histórico..." aria-label="Pergunta sobre o histórico do paciente" required disabled={loading} />
+      <button className="clinic-primary-button" type="submit" aria-label="Enviar pergunta" title="Enviar pergunta"
+        disabled={loading || !question.trim()}><Icon name="arrow" /></button>
+    </form>
+  </section>
 }
 
 function FinancePage({ role, accessToken }: { role: Role; accessToken: string }) {

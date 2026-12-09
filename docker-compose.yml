@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgis/postgis:16-3.5
+    image: ghcr.io/serverpod/postgres:16
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-micro_clinicplus}
       POSTGRES_USER: ${POSTGRES_USER:-clinic}

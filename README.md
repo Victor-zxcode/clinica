@@ -1,13 +1,14 @@
 # Micro-ClinicPlus
 
-Aplicação React/TypeScript com API Java 21/Spring Boot e PostgreSQL 16/PostGIS.
+Aplicação React/TypeScript com API Java 21/Spring Boot, microsserviço Quarkus e
+PostgreSQL 16/PostGIS/pgvector.
 O frontend usa as APIs para carregar e gravar pacientes, agenda, prontuários e
 financeiro; não mantém conjuntos de demonstração embutidos nas telas.
 
 ## Iniciar localmente
 
-Requer Node.js, Docker Desktop e Java 21. Crie `.env` com base no exemplo e
-troque todos os valores `replace-with-*` por segredos locais:
+Requer Node.js, Docker Desktop, Java 21 e Ollama. Crie `.env` com base no
+exemplo e troque todos os valores `replace-with-*` por segredos locais:
 
 ```powershell
 Copy-Item .env.example .env
@@ -28,6 +29,8 @@ deve permanecer estável enquanto houver segredos TOTP armazenados. A perda ou
 substituição de qualquer uma impede a leitura dos dados cifrados com ela.
 Inclua as duas chaves no procedimento de recuperação do banco e teste
 periodicamente a restauração em ambiente isolado antes de liberar o serviço.
+`RAG_INTERNAL_TOKEN` também deve ser um segredo aleatório, compartilhado entre
+Spring Boot e Quarkus, e mantido fora do repositório.
 
 1. Inicie os serviços:
 
@@ -35,11 +38,20 @@ periodicamente a restauração em ambiente isolado antes de liberar o serviço.
    docker compose up -d
    ```
 
-   PostgreSQL fica em `127.0.0.1:5433`, Redis em `127.0.0.1:6379`. No pgAdmin,
-   registre o servidor usando host `127.0.0.1`, porta `5433`, banco/usuário/
-   senha definidos no `.env`.
+   PostgreSQL 16 com PostGIS e pgvector fica em `127.0.0.1:5433`, Redis em
+   `127.0.0.1:6379`. No pgAdmin, registre o servidor usando host `127.0.0.1`,
+   porta `5433`, banco/usuário/senha definidos no `.env`.
 
-2. Em outro terminal, inicie a API:
+2. Baixe os modelos locais uma vez e confirme que o Ollama está em execução:
+
+   ```powershell
+   ollama --version
+   ollama pull llama3.2
+   ollama pull nomic-embed-text
+   ollama list
+   ```
+
+3. Inicie a API Spring Boot para que o Flyway crie o esquema clínico:
 
    ```powershell
    $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
@@ -48,6 +60,7 @@ periodicamente a restauração em ambiente isolado antes de liberar o serviço.
    $env:MEDICAL_DATA_KEY = (Get-Content .env | Where-Object { $_ -match '^MEDICAL_DATA_KEY=' } | Select-Object -First 1) -replace '^MEDICAL_DATA_KEY=', ''
    $env:TOTP_ENCRYPTION_KEY = (Get-Content .env | Where-Object { $_ -match '^TOTP_ENCRYPTION_KEY=' } | Select-Object -First 1) -replace '^TOTP_ENCRYPTION_KEY=', ''
    $env:BOOTSTRAP_TOKEN = (Get-Content .env | Where-Object { $_ -match '^BOOTSTRAP_TOKEN=' } | Select-Object -First 1) -replace '^BOOTSTRAP_TOKEN=', ''
+   $env:RAG_INTERNAL_TOKEN = (Get-Content .env | Where-Object { $_ -match '^RAG_INTERNAL_TOKEN=' } | Select-Object -First 1) -replace '^RAG_INTERNAL_TOKEN=', ''
    .\backend\mvnw.cmd -f backend\pom.xml spring-boot:run
    ```
 
@@ -55,7 +68,23 @@ periodicamente a restauração em ambiente isolado antes de liberar o serviço.
    interface Swagger ficam em `http://localhost:8080/v3/api-docs` e
    `http://localhost:8080/swagger-ui.html`.
 
-3. Em outro terminal, inicie o frontend:
+4. Em outro terminal, inicie o microsserviço RAG Quarkus, depois que o Spring
+   tiver aplicado as migrations do banco:
+
+   ```powershell
+   $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
+   $env:DATABASE_URL = "jdbc:postgresql://localhost:5433/micro_clinicplus"
+   $env:DATABASE_USERNAME = (Get-Content .env | Where-Object { $_ -match '^POSTGRES_USER=' } | Select-Object -First 1) -replace '^POSTGRES_USER=', ''
+   $env:DATABASE_PASSWORD = (Get-Content .env | Where-Object { $_ -match '^DATABASE_PASSWORD=' } | Select-Object -First 1) -replace '^DATABASE_PASSWORD=', ''
+   $env:RAG_INTERNAL_TOKEN = (Get-Content .env | Where-Object { $_ -match '^RAG_INTERNAL_TOKEN=' } | Select-Object -First 1) -replace '^RAG_INTERNAL_TOKEN=', ''
+   .\backend\mvnw.cmd -f rag-service\pom.xml quarkus:dev
+   ```
+
+   A migration Flyway cria a tabela de embeddings antes de o serviço iniciar.
+   Quarkus atende em `http://localhost:8081` e só aceita chamadas internas com
+   o token compartilhado; não envie esse token ao frontend.
+
+5. Em outro terminal, inicie o frontend:
 
    ```powershell
    npm --prefix frontend run dev

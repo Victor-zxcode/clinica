@@ -1020,9 +1020,13 @@ html::-webkit-scrollbar-thumb:hover,
 
 .clinic-record-layout {
   display: grid;
-  grid-template-columns: minmax(245px, .75fr) minmax(0, 1.65fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 18px;
+}
+
+.clinic-record-with-rag {
+  grid-template-columns: minmax(0, 1.25fr) minmax(320px, .9fr);
 }
 
 .clinic-record-sidebar,
@@ -1049,6 +1053,193 @@ html::-webkit-scrollbar-thumb:hover,
 
 .clinic-record-sidebar .clinic-mono {
   font-size: 11px;
+}
+
+.clinic-record-patient-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.clinic-record-patient-heading h2 {
+  margin: 5px 0;
+  font-family: "Wix Madefor Display", "Lato", sans-serif;
+  font-size: 22px;
+}
+
+.clinic-record-patient-heading p:not(.clinic-eyebrow),
+.clinic-record-doctor {
+  margin: 4px 0 0;
+  color: var(--clinic-muted);
+  font-size: 12px;
+}
+
+.clinic-record-doctor {
+  padding-top: 12px;
+  border-top: 1px solid var(--clinic-border);
+}
+
+.clinic-rag-panel {
+  gap: 12px;
+  padding: 18px;
+  border-color: #bae6fd;
+  background: #f0f9ff;
+}
+
+.clinic-rag-heading {
+  display: grid;
+  gap: 11px;
+}
+
+.clinic-rag-panel h2 {
+  margin: 4px 0;
+  font-family: "Wix Madefor Display", "Lato", sans-serif;
+  font-size: 18px;
+}
+
+.clinic-rag-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 6px 9px;
+  border-radius: 999px;
+  background: var(--clinic-green-bg);
+  color: var(--clinic-green);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.clinic-rag-scope svg {
+  width: 15px;
+  height: 15px;
+}
+
+.clinic-rag-description {
+  margin: 4px 0 0;
+  color: var(--clinic-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.clinic-rag-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.clinic-rag-prompt {
+  min-height: 30px;
+  padding: 6px 9px;
+  border: 1px solid #bae6fd;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--clinic-primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.clinic-rag-prompt:disabled {
+  cursor: wait;
+  opacity: .6;
+}
+
+.clinic-rag-messages {
+  display: grid;
+  min-height: 180px;
+  max-height: 430px;
+  gap: 12px;
+  overflow-y: auto;
+  padding-right: 3px;
+  align-content: start;
+}
+
+.clinic-rag-empty {
+  align-self: center;
+  margin: auto;
+  padding: 18px 12px;
+  color: var(--clinic-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.clinic-rag-exchange {
+  display: grid;
+  gap: 7px;
+}
+
+.clinic-rag-question,
+.clinic-rag-answer > p,
+.clinic-rag-sources p,
+.clinic-rag-loading {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.clinic-rag-question {
+  justify-self: end;
+  max-width: 90%;
+  padding: 8px 11px;
+  border-radius: 12px 12px 3px 12px;
+  background: #dbeafe;
+  color: #1e3a8a;
+}
+
+.clinic-rag-answer {
+  padding: 10px 11px;
+  border: 1px solid #dbeafe;
+  border-radius: 3px 12px 12px;
+  background: #fff;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.clinic-rag-sources {
+  display: grid;
+  gap: 5px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid #e0f2fe;
+  color: var(--clinic-primary);
+}
+
+.clinic-rag-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clinic-rag-input input {
+  min-width: 0;
+  flex: 1;
+}
+
+.clinic-rag-input .clinic-primary-button {
+  min-width: 42px;
+  padding: 9px;
+}
+
+.clinic-rag-input svg {
+  width: 18px;
+  height: 18px;
+}
+
+.clinic-rag-loading {
+  color: var(--clinic-muted);
+}
+
+.clinic-rag-modal {
+  width: min(100%, 720px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.clinic-rag-modal .clinic-rag-messages {
+  max-height: min(45vh, 420px);
 }
 
 .clinic-consent-state {
@@ -1223,6 +1414,10 @@ html::-webkit-scrollbar-thumb:hover,
 }
 
 @media (max-width: 1120px) {
+  .clinic-record-with-rag {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .clinic-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

@@ -97,6 +97,8 @@ export type ClinicalDocument = {
   exames: ClinicalItem[]
   adendos: ClinicalItem[]
 }
+export type SemanticHistorySource = { consultaId: number; dataConsulta: string; medicoNome: string }
+export type SemanticHistorySearchResponse = { resposta: string; fontes: SemanticHistorySource[] }
 
 export { ApiRequestError as ClinicApiError }
 

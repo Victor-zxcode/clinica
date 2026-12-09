@@ -9,6 +9,7 @@ import com.microclinicplus.api.auth.Role;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -156,6 +157,18 @@ public class ClinicController {
             Authentication actor,
             HttpServletRequest request) {
         return clinic.clinicalRecordByAppointment(appointmentId, actor.getName(), request.getRemoteAddr());
+    }
+
+    @PostMapping("/api/v1/pacientes/{patientId}/ia-search")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_MEDICO')")
+    @Operation(summary = "Busca informações clínicas anteriores do paciente com citações")
+    public SemanticHistorySearchResponse searchPatientHistory(
+            @PathVariable @Positive long patientId,
+            @Valid @RequestBody SemanticHistorySearchRequest body,
+            Authentication actor,
+            HttpServletRequest request) {
+        return clinic.searchPatientHistory(
+                patientId, body.pergunta(), actor.getName(), request.getRemoteAddr());
     }
 
     @PostMapping("/api/v1/prontuarios/{recordId}/adendos")

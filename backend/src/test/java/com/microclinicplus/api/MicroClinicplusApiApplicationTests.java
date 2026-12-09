@@ -7,6 +7,10 @@ import com.microclinicplus.api.auth.TotpSecretCipher;
 import com.microclinicplus.api.auth.TotpSecretMigration;
 import com.microclinicplus.api.auth.UserAccount;
 import com.microclinicplus.api.auth.UserAccountRepository;
+import com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySearchResponse;
+import com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySource;
+import com.microclinicplus.api.clinic.RagIndexRequest;
+import com.microclinicplus.api.clinic.RagServiceClient;
 import com.microclinicplus.api.patient.PatientAudit;
 import com.microclinicplus.api.patient.PatientAuditRepository;
 import com.warrenstrange.googleauth.GoogleAuthenticator;
@@ -31,6 +35,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -43,6 +48,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(properties = {
@@ -83,6 +92,9 @@ class MicroClinicplusApiApplicationTests {
 
 	@Autowired
 	private PatientAuditRepository patientAudits;
+
+	@MockitoBean
+	private RagServiceClient ragServiceClient;
 
 	@BeforeEach
 	void resetTestData() {
@@ -1180,12 +1192,12 @@ class MicroClinicplusApiApplicationTests {
 		long appointmentId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
 				.readTree(created).get("id").asLong();
 
+		java.time.OffsetDateTime cancellationBoundary = java.time.OffsetDateTime.now().plusMinutes(90);
 		jdbcTemplate.update("""
 				UPDATE tb_consultas
 				SET data_hora_inicio = ?, data_hora_fim = ?
 				WHERE id = ?
-				""", java.time.OffsetDateTime.now().plusMinutes(90),
-				java.time.OffsetDateTime.now().plusMinutes(120), appointmentId);
+				""", cancellationBoundary, cancellationBoundary.plusMinutes(30), appointmentId);
 
 		mockMvc.perform(post("/api/v1/consultas/{appointmentId}/cancelamento", appointmentId)
 						.with(csrf()).with(receptionist)
@@ -1201,6 +1213,51 @@ class MicroClinicplusApiApplicationTests {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"justificativa\":\"Cancelamento repetido\"}"))
 				.andExpect(status().isConflict());
+	}
+
+	@Test
+	void semanticHistorySearchIsRestrictedToDoctorsAndAdminsAndAudited() throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		var receptionist = actor("reception@example.test", Role.ROLE_RECEPCAO);
+		mockMvc.perform(post("/api/v1/consultas")
+						.with(csrf()).with(receptionist)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated());
+
+		SemanticHistorySearchResponse answer = new SemanticHistorySearchResponse(
+				"Não há registros anteriores sobre alergias.",
+				List.of(new SemanticHistorySource(12, java.time.LocalDate.now(), "Médico de Teste")));
+		when(ragServiceClient.search(fixture.pacienteId(), "Checar Alergias")).thenReturn(answer);
+		String body = "{\"pergunta\":\"Checar Alergias\"}";
+
+		mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
+					.with(csrf()).with(actor("doctor@example.test", Role.ROLE_MEDICO))
+					.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.resposta").value(answer.resposta()))
+				.andExpect(jsonPath("$.fontes[0].consultaId").value(12));
+
+		mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
+					.with(csrf()).with(actor("reception@example.test", Role.ROLE_RECEPCAO))
+					.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isForbidden());
+
+		createActor("other-doctor@example.test", "444.555.666-77", Role.ROLE_MEDICO);
+		mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
+					.with(csrf()).with(actor("other-doctor@example.test", Role.ROLE_MEDICO))
+					.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
+					.with(csrf()).with(actor("admin@example.test", Role.ROLE_ADMIN))
+					.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk());
+
+		verify(ragServiceClient, times(2)).search(fixture.pacienteId(), "Checar Alergias");
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM tb_auditoria_lgpd WHERE acao = 'BUSCA_SEMANTICA_HISTORICO'", Long.class))
+				.isEqualTo(2L);
 	}
 
 	@Test
@@ -1240,6 +1297,7 @@ class MicroClinicplusApiApplicationTests {
 				.andReturn().getResponse().getContentAsString();
 		long recordId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
 				.readTree(recordResponse).get("id").asLong();
+		verify(ragServiceClient).index(any(RagIndexRequest.class));
 		String encryptedAnamnesis = jdbcTemplate.queryForObject(
 				"SELECT anamnese_cifrada FROM tb_prontuarios WHERE id = ?", String.class, recordId);
 		org.assertj.core.api.Assertions.assertThat(encryptedAnamnesis)
@@ -1251,6 +1309,7 @@ class MicroClinicplusApiApplicationTests {
 						.content("{\"texto\":\"Correção complementar\"}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.titulo").value("Correção complementar"));
+		verify(ragServiceClient, times(2)).index(any(RagIndexRequest.class));
 		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
 				"SELECT anamnese_cifrada FROM tb_prontuarios WHERE id = ?", String.class, recordId))
 				.isEqualTo(encryptedAnamnesis);
