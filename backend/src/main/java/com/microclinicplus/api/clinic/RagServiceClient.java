@@ -3,6 +3,8 @@ package com.microclinicplus.api.clinic;
 import static com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySearchRequest;
 import static com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySearchResponse;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -12,6 +14,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class RagServiceClient {
+
+    private static final Logger logger = LoggerFactory.getLogger(RagServiceClient.class);
 
     private final RestClient restClient;
     private final String internalToken;
@@ -38,6 +42,8 @@ public class RagServiceClient {
             }
             return response;
         } catch (RestClientException exception) {
+            logger.warn("Falha ao consultar serviço RAG para paciente {}: {} ({})",
+                    patientId, exception.getClass().getSimpleName(), exception.getMessage());
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE, "O assistente de histórico está indisponível.", exception);
         }

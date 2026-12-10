@@ -21,8 +21,8 @@ public class RagIndexingListener {
         try {
             ragServiceClient.index(event.request());
         } catch (RuntimeException exception) {
-            logger.warn("Não foi possível indexar o prontuário para a consulta {}.",
-                    event.request().consultaId());
+            logger.warn("Não foi possível indexar o prontuário para a consulta {}: {} ({})",
+                    event.request().consultaId(), exception.getClass().getSimpleName(), exception.getMessage());
         }
     }
 }

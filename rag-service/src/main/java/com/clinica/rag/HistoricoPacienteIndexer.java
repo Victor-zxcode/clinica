@@ -8,11 +8,13 @@ import java.util.List;
 
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.Metadata;
+import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
-import dev.langchain4j.store.embedding.EmbeddingStoreIngestor;
 import io.quarkiverse.langchain4j.pgvector.PgVectorEmbeddingStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.transaction.Transactional;
 
 @ApplicationScoped
 public class HistoricoPacienteIndexer {
@@ -27,20 +29,28 @@ public class HistoricoPacienteIndexer {
     }
 
     public void indexar(RagContracts.IndexRequest request) {
-        store.removeAll(metadataKey("consulta_id").isEqualTo(request.consultaId()));
-
         Metadata metadata = new Metadata();
         metadata.put("paciente_id", request.pacienteId());
         metadata.put("consulta_id", request.consultaId());
         metadata.put("data_consulta", request.dataConsulta().toString());
         metadata.put("medico_nome", request.medicoNome());
 
-        EmbeddingStoreIngestor.builder()
-                .embeddingModel(embeddingModel)
-                .embeddingStore(store)
-                .documentSplitter(recursive(1000, 150))
-                .build()
-                .ingest(Document.from(clinicalText(request), metadata));
+        Document document = Document.from(clinicalText(request), metadata);
+        List<TextSegment> segments = recursive(1000, 150).split(document);
+        List<Embedding> embeddings = segments.isEmpty()
+                ? List.of()
+                : embeddingModel.embedAll(segments).content();
+
+        replaceConsultationEmbeddings(request.consultaId(), embeddings, segments);
+    }
+
+    @Transactional
+    void replaceConsultationEmbeddings(
+            long consultaId, List<Embedding> embeddings, List<TextSegment> segments) {
+        store.removeAll(metadataKey("consulta_id").isEqualTo(consultaId));
+        if (!segments.isEmpty()) {
+            store.addAll(embeddings, segments);
+        }
     }
 
     private String clinicalText(RagContracts.IndexRequest request) {
