@@ -35,18 +35,23 @@ public class HistoricoPacienteAssistant {
     private final PgVectorEmbeddingStore store;
     private final EmbeddingModel embeddingModel;
     private final ChatModel chatModel;
+    private final ClinicoInputGuardrail inputGuardrail;
 
     @Inject
     public HistoricoPacienteAssistant(
             PgVectorEmbeddingStore store,
             EmbeddingModel embeddingModel,
-            ChatModel chatModel) {
+            ChatModel chatModel,
+            ClinicoInputGuardrail inputGuardrail) {
         this.store = store;
         this.embeddingModel = embeddingModel;
         this.chatModel = chatModel;
+        this.inputGuardrail = inputGuardrail;
     }
 
     public RagContracts.SearchResponse consultarHistorico(long pacienteId, String pergunta) {
+        inputGuardrail.validate(pergunta);
+
         EmbeddingSearchRequest searchRequest = EmbeddingSearchRequest.builder()
                 .queryEmbedding(embeddingModel.embed(pergunta).content())
                 .filter(metadataKey("paciente_id").isEqualTo(pacienteId))

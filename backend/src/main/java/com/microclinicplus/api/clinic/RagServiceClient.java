@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
@@ -41,6 +42,12 @@ public class RagServiceClient {
                 throw new RestClientException("Resposta vazia do serviço RAG.");
             }
             return response;
+        } catch (HttpClientErrorException.BadRequest exception) {
+            logger.info("A pergunta foi rejeitada pelo serviço RAG para paciente {}.", patientId);
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "A pergunta clínica não pôde ser validada. Reformule sua mensagem.",
+                    exception);
         } catch (RestClientException exception) {
             logger.warn("Falha ao consultar serviço RAG para paciente {}: {} ({})",
                     patientId, exception.getClass().getSimpleName(), exception.getMessage());
