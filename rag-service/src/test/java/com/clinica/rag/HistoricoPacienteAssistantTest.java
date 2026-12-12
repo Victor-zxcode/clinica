@@ -84,6 +84,11 @@ class HistoricoPacienteAssistantTest {
             List<?> messages = invocation.getArgument(0);
             assertTrue(messages.get(0) instanceof SystemMessage);
             assertTrue(messages.get(1) instanceof UserMessage);
+            String systemInstructions = ((SystemMessage) messages.get(0)).text();
+            assertTrue(systemInstructions.contains("dosagem exata"));
+            assertTrue(systemInstructions.contains("12/12h"));
+            assertTrue(systemInstructions.contains("Não constam registros de [termo consultado]"));
+            assertTrue(systemInstructions.contains("não afirme que o paciente tem"));
             return ChatResponse.builder().aiMessage(AiMessage.from("A resposta está no histórico.")).build();
         });
 
