@@ -12,7 +12,7 @@ public class InputValidationExceptionMapper implements ExceptionMapper<InputVali
     @Override
     public Response toResponse(InputValidationException exception) {
         return Response.status(Response.Status.BAD_REQUEST)
-                .entity(new RagContracts.SearchResponse(exception.getMessage(), List.of()))
+                .entity(new RagContracts.ErrorResponse(exception.getMessage()))
                 .build();
     }
 }

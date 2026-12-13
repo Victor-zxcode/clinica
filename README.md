@@ -32,6 +32,67 @@ periodicamente a restauração em ambiente isolado antes de liberar o serviço.
 `RAG_INTERNAL_TOKEN` também deve ser um segredo aleatório, compartilhado entre
 Spring Boot e Quarkus, e mantido fora do repositório.
 
+### PostgreSQL com PostGIS e pgvector
+
+O Compose constrói `clinica-postgres:16-postgis-3.5-pgvector-0.8.0`, derivada
+de `postgis/postgis:16-3.5` e com pgvector 0.8.0. Construa a imagem e valide
+as extensões em um container descartável antes de iniciar Spring/Flyway ou
+substituir um container que usa um volume com dados:
+
+Essa tag da imagem base usa Debian 11 Bullseye, cujo suporte LTS terminou em
+agosto de 2026; o Dockerfile usa os repositórios de arquivo para poder compilar
+o pgvector. Mantenha essa configuração para desenvolvimento local e reavalie a
+base antes de qualquer implantação exposta a redes não confiáveis.
+
+```powershell
+docker compose build postgres
+$preflightId = docker run --detach --rm --health-cmd 'pg_isready -U postgres -d postgres' --health-interval 1s --health-timeout 2s --health-retries 30 --env POSTGRES_PASSWORD=preflight-only clinica-postgres:16-postgis-3.5-pgvector-0.8.0
+try {
+  $ready = $false
+  for ($attempt = 0; $attempt -lt 30; $attempt++) {
+    $health = docker inspect --format '{{.State.Health.Status}}' $preflightId
+    if ($health -eq 'healthy') { $ready = $true; break }
+    Start-Sleep -Seconds 1
+  }
+  if (-not $ready) { throw "O PostgreSQL de preflight não ficou pronto." }
+  docker exec $preflightId psql -U postgres -d postgres -c "SELECT current_setting('server_version') AS postgres_version, name, default_version FROM pg_available_extensions WHERE name IN ('postgis', 'vector') ORDER BY name;"
+  if ($LASTEXITCODE -ne 0) { throw "Falha ao consultar as extensões disponíveis." }
+  docker exec $preflightId psql -U postgres -d postgres -c "DO `$`$ BEGIN IF current_setting('server_version_num')::integer / 10000 <> 16 OR (SELECT count(*) FROM pg_available_extensions WHERE name IN ('postgis', 'vector')) <> 2 THEN RAISE EXCEPTION 'Preflight exige PostgreSQL 16, PostGIS e pgvector disponíveis'; END IF; END `$`$;"
+  if ($LASTEXITCODE -ne 0) { throw "A imagem não passou no preflight." }
+} finally {
+  docker stop $preflightId
+}
+```
+
+O container de preflight não monta `postgres-data`. Para um banco existente,
+confirme primeiro qual projeto Compose e volume estão ativos e faça/valide um
+backup lógico fora do repositório. Exemplo, usando o serviço Compose atual:
+
+```powershell
+$container = docker compose ps -q postgres
+if (-not $container) { throw "O container PostgreSQL atual não foi encontrado." }
+docker inspect --format '{{range .Mounts}}{{.Name}}:{{.Destination}} {{end}}' $container
+$backupFile = Join-Path $env:TEMP "clinica-postgres-before-pgvector-$(Get-Date -Format yyyyMMdd-HHmmss).dump"
+docker compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -f /tmp/clinica-before-pgvector.dump'
+if ($LASTEXITCODE -ne 0) { throw "O backup lógico falhou; não recrie o container." }
+docker cp "${container}:/tmp/clinica-before-pgvector.dump" $backupFile
+if ($LASTEXITCODE -ne 0) { throw "Não foi possível copiar o backup para fora do container." }
+docker exec $container pg_restore -l /tmp/clinica-before-pgvector.dump
+if ($LASTEXITCODE -ne 0) { throw "O backup não passou na validação." }
+Get-Item $backupFile | Select-Object FullName, Length
+```
+
+Depois do backup e do preflight bem-sucedidos, recrie somente o serviço
+PostgreSQL. O mapeamento `postgres-data:/var/lib/postgresql/data` permanece;
+não execute `docker compose down -v`, `docker volume rm` nem remova o volume.
+Faça novamente o preflight no container atualizado antes de iniciar Spring e
+permitir que Flyway aplique migrations pendentes:
+
+```powershell
+docker compose up -d --no-deps --force-recreate postgres
+docker compose ps postgres
+```
+
 1. Inicie os serviços:
 
    ```powershell
@@ -168,6 +229,7 @@ escrita exigem `X-XSRF-TOKEN`. `GET /api/v1/auth/csrf` emite o cookie
 | `GET /api/v1/prontuarios` | médico, paciente | Lista prontuários próprios/do titular |
 | `GET /api/v1/prontuarios/{id}` | médico responsável, paciente titular | Consulta conteúdo clínico |
 | `GET /api/v1/prontuarios/consulta/{consultaId}` | médico responsável, paciente titular | Consulta prontuário da consulta |
+| `POST /api/v1/pacientes/{id}/ia-search` | admin, médico | Busca semântica no histórico e retorna resposta com fontes; paciente deve estar ativo |
 | `POST /api/v1/prontuarios` | médico responsável | Registra e finaliza prontuário |
 | `POST /api/v1/prontuarios/{id}/prescricoes` | médico responsável | Emite prescrição |
 | `POST /api/v1/prontuarios/{id}/exames` | médico responsável | Solicita exame |
@@ -176,6 +238,32 @@ escrita exigem `X-XSRF-TOKEN`. `GET /api/v1/auth/csrf` emite o cookie
 | `POST /api/v1/financeiro/pagamentos` | admin, recepção | Registra pagamento da consulta |
 | `GET /api/v1/financeiro/repasses?inicio=AAAA-MM-DD&fim=AAAA-MM-DD` | admin, médico | Calcula repasses por período; médico vê o próprio |
 | `GET /api/v1/dashboard?data=AAAA-MM-DD` | admin, médico, recepção | Indicadores e próximas consultas do dia |
+
+### Testar o RAG na aplicação
+
+A tela já exibe **Busca no histórico** ao abrir um prontuário como médico. Para
+testar, inicie PostgreSQL, Ollama, Spring, Quarkus e frontend conforme as etapas
+anteriores; entre com uma conta `ROLE_MEDICO`, abra **Prontuário** e selecione
+um paciente com histórico clínico indexado. Use uma pergunta livre ou as
+perguntas rápidas e confira as fontes retornadas. Um prontuário finalizado é
+indexado após o commit; aguarde a conclusão antes de consultar.
+
+Quando Spring e Quarkus são iniciados como processos no host, o padrão
+`http://localhost:8081` atende ao cliente Spring. Se Spring estiver em container,
+configure `RAG_SERVICE_URL` com o nome de rede/DNS do container Quarkus, por
+exemplo `http://rag-service:8081`; dentro do container Spring, `localhost` aponta
+para o próprio Spring. Se Quarkus estiver em container, configure também
+`DATABASE_URL` em Spring e Quarkus para o endereço do PostgreSQL na mesma rede,
+e `OLLAMA_BASE_URL` para `http://host.docker.internal:11434` quando Ollama estiver
+no host Windows, ou para o alias de rede do container Ollama. `localhost` como
+padrão para esses serviços só é válido quando eles rodam diretamente no host; os
+containers Spring e Quarkus devem apontar para o mesmo banco e compartilhar o token interno.
+O Compose atual fornece PostgreSQL e Redis, não define containers Spring, Quarkus
+ou Ollama; use os nomes de rede reais ao configurá-los.
+
+A rota exige sessão autorizada e o médico precisa ter consulta ativa não
+cancelada associada ao paciente. O banco persistente não é preenchido com
+pacientes fictícios; use uma base isolada para smoke tests.
 
 ### Respostas de erro
 
@@ -240,12 +328,17 @@ agendar.
 
 ## Verificações
 
+Os testes Spring e Quarkus usam a mesma imagem PostgreSQL customizada. Construa-a
+antes das suítes para disponibilizar a tag local usada pelo Testcontainers:
+
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"
 $env:DATABASE_PASSWORD = (Get-Content .env | Where-Object { $_ -match '^DATABASE_PASSWORD=' } | Select-Object -First 1) -replace '^DATABASE_PASSWORD=', ''
 $env:JWT_SECRET = (Get-Content .env | Where-Object { $_ -match '^JWT_SECRET=' } | Select-Object -First 1) -replace '^JWT_SECRET=', ''
 $env:MEDICAL_DATA_KEY = (Get-Content .env | Where-Object { $_ -match '^MEDICAL_DATA_KEY=' } | Select-Object -First 1) -replace '^MEDICAL_DATA_KEY=', ''
+docker compose build postgres
 .\backend\mvnw.cmd -f backend\pom.xml test
+.\backend\mvnw.cmd -f rag-service\pom.xml test '-DargLine=-Djdk.attach.allowAttachSelf=true'
 npm --prefix frontend run lint
 npm --prefix frontend run build
 ```

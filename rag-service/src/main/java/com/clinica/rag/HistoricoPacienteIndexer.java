@@ -1,56 +1,38 @@
 package com.clinica.rag;
 
 import static dev.langchain4j.data.document.splitter.DocumentSplitters.recursive;
-import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import dev.langchain4j.data.document.Document;
-import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
-import io.quarkiverse.langchain4j.pgvector.PgVectorEmbeddingStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 
 @ApplicationScoped
 public class HistoricoPacienteIndexer {
 
-    private final PgVectorEmbeddingStore store;
+    private final ProntuarioEmbeddingRepository repository;
     private final EmbeddingModel embeddingModel;
 
     @Inject
-    public HistoricoPacienteIndexer(PgVectorEmbeddingStore store, EmbeddingModel embeddingModel) {
-        this.store = store;
+    public HistoricoPacienteIndexer(
+            ProntuarioEmbeddingRepository repository, EmbeddingModel embeddingModel) {
+        this.repository = repository;
         this.embeddingModel = embeddingModel;
     }
 
     public void indexar(RagContracts.IndexRequest request) {
-        Metadata metadata = new Metadata();
-        metadata.put("paciente_id", request.pacienteId());
-        metadata.put("consulta_id", request.consultaId());
-        metadata.put("data_consulta", request.dataConsulta().toString());
-        metadata.put("medico_nome", request.medicoNome());
-
-        Document document = Document.from(clinicalText(request), metadata);
+        Document document = Document.from(clinicalText(request));
         List<TextSegment> segments = recursive(1000, 150).split(document);
         List<Embedding> embeddings = segments.isEmpty()
                 ? List.of()
                 : embeddingModel.embedAll(segments).content();
 
-        replaceConsultationEmbeddings(request.consultaId(), embeddings, segments);
-    }
-
-    @Transactional
-    void replaceConsultationEmbeddings(
-            long consultaId, List<Embedding> embeddings, List<TextSegment> segments) {
-        store.removeAll(metadataKey("consulta_id").isEqualTo(consultaId));
-        if (!segments.isEmpty()) {
-            store.addAll(embeddings, segments);
-        }
+        repository.replace(request.prontuarioId(), embeddings);
     }
 
     private String clinicalText(RagContracts.IndexRequest request) {

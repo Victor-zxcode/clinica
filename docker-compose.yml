@@ -1,6 +1,8 @@
 services:
   postgres:
-    image: ghcr.io/serverpod/postgres:16
+    image: clinica-postgres:16-postgis-3.5-pgvector-0.8.0
+    build:
+      context: ./docker/postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-micro_clinicplus}
       POSTGRES_USER: ${POSTGRES_USER:-clinic}

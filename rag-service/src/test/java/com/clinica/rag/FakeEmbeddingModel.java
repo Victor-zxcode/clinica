@@ -31,6 +31,8 @@ public class FakeEmbeddingModel implements EmbeddingModel {
     }
 
     private Embedding testEmbedding() {
-        return Embedding.from(new float[768]);
+        float[] vector = new float[768];
+        vector[0] = 1.0f;
+        return Embedding.from(vector);
     }
 }

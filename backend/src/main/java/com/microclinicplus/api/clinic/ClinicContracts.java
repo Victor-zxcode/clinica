@@ -68,6 +68,23 @@ public final class ClinicContracts {
     public record SemanticHistorySearchRequest(@NotBlank @Size(max = 2000) String pergunta) {
     }
 
+    public record SemanticHistoryCandidate(
+            @NotNull @Positive Long prontuarioId,
+            @NotNull @Min(0) Integer chunkIndex) {
+    }
+
+    public record RagCandidateResponse(List<SemanticHistoryCandidate> candidatos) {
+    }
+
+    public record SemanticHistoryChunk(String texto) {
+    }
+
+    public record RagSynthesisRequest(String pergunta, List<SemanticHistoryChunk> trechos) {
+    }
+
+    public record RagSynthesisResponse(String resposta) {
+    }
+
     public record SemanticHistorySource(long consultaId, LocalDate dataConsulta, String medicoNome) {
     }
 

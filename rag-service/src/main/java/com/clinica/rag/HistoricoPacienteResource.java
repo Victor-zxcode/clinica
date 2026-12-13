@@ -1,8 +1,10 @@
 package com.clinica.rag;
 
+import static com.clinica.rag.RagContracts.CandidateResponse;
 import static com.clinica.rag.RagContracts.IndexRequest;
 import static com.clinica.rag.RagContracts.SearchRequest;
-import static com.clinica.rag.RagContracts.SearchResponse;
+import static com.clinica.rag.RagContracts.SynthesisRequest;
+import static com.clinica.rag.RagContracts.SynthesisResponse;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
@@ -30,11 +32,17 @@ public class HistoricoPacienteResource {
     }
 
     @POST
-    @Path("/pacientes/{pacienteId}/ia-search")
-    public SearchResponse buscar(
+    @Path("/pacientes/{pacienteId}/ia-candidates")
+    public CandidateResponse retrieveCandidates(
             @PathParam("pacienteId") @Positive long pacienteId,
             @Valid SearchRequest request) {
-        return assistant.consultarHistorico(pacienteId, request.pergunta());
+        return assistant.retrieveCandidates(pacienteId, request.pergunta());
+    }
+
+    @POST
+    @Path("/ia-synthesis")
+    public SynthesisResponse synthesize(@Valid SynthesisRequest request) {
+        return assistant.synthesize(request);
     }
 
     @POST

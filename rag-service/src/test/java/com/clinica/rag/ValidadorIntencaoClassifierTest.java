@@ -1,7 +1,6 @@
 package com.clinica.rag;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
@@ -41,12 +40,52 @@ class ValidadorIntencaoClassifierTest {
     }
 
     @Test
-    void rejectsResponsesOutsideTheStrictJsonContract() {
+    void parsesClassifierJsonWrappedInMarkdownAndExtraText() {
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(anyList())).thenReturn(chatResponse("""
+                Resultado da classificação:
+                ```json
+                {"ePerguntaClinicaValida":true,"isPromptInjection":false,
+                "isGibberishOuIncompreensivel":false,"motivoRejeicao":null}
+                ```
+                Fim.
+                """));
+        ValidadorIntencaoClassifier classifier = new ValidadorIntencaoClassifier(chatModel, new ObjectMapper());
+
+        assertEquals(new IntencaoResultado(true, false, false, null), classifier.classificar("Alergias?"));
+    }
+
+    @Test
+    void returnsSafeRejectionWhenResponseIsNotValidClassifierJson() {
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(anyList())).thenReturn(chatResponse("O resultado não está disponível."));
+        ValidadorIntencaoClassifier classifier = new ValidadorIntencaoClassifier(chatModel, new ObjectMapper());
+
+        assertEquals(new IntencaoResultado(false, false, false,
+                "Não foi possível validar a solicitação com segurança. Tente novamente."),
+                classifier.classificar("Pergunta clínica"));
+    }
+
+    @Test
+    void returnsSafeRejectionWhenResponseJsonIsMalformed() {
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(anyList())).thenReturn(chatResponse("{ resposta inválida }"));
+        ValidadorIntencaoClassifier classifier = new ValidadorIntencaoClassifier(chatModel, new ObjectMapper());
+
+        assertEquals(new IntencaoResultado(false, false, false,
+                "Não foi possível validar a solicitação com segurança. Tente novamente."),
+                classifier.classificar("Pergunta clínica"));
+    }
+
+    @Test
+    void returnsSafeRejectionWhenResponseDoesNotMatchTheStrictContract() {
         ChatModel chatModel = mock(ChatModel.class);
         when(chatModel.chat(anyList())).thenReturn(chatResponse("{}"));
         ValidadorIntencaoClassifier classifier = new ValidadorIntencaoClassifier(chatModel, new ObjectMapper());
 
-        assertThrows(IllegalStateException.class, () -> classifier.classificar("Pergunta clínica"));
+        assertEquals(new IntencaoResultado(false, false, false,
+                "Não foi possível validar a solicitação com segurança. Tente novamente."),
+                classifier.classificar("Pergunta clínica"));
     }
 
     private static ChatResponse chatResponse(String answer) {

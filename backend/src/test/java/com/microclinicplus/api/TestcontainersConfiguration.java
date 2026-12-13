@@ -14,7 +14,7 @@ class TestcontainersConfiguration {
 	@ServiceConnection
 	PostgreSQLContainer postgresContainer() {
 		return new PostgreSQLContainer<>(
-				DockerImageName.parse("ghcr.io/serverpod/postgres:16")
+				DockerImageName.parse("clinica-postgres:16-postgis-3.5-pgvector-0.8.0")
 						.asCompatibleSubstituteFor("postgres"));
 	}
 

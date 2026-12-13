@@ -5,6 +5,7 @@ import java.util.List;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -17,13 +18,28 @@ public final class RagContracts {
     public record SearchRequest(@NotBlank @Size(max = 2000) String pergunta) {
     }
 
-    public record SearchResponse(String resposta, List<Source> fontes) {
+    public record CandidateResponse(List<ChunkKey> candidatos) {
     }
 
-    public record Source(long consultaId, LocalDate dataConsulta, String medicoNome) {
+    public record ErrorResponse(String message) {
+    }
+
+    public record ChunkKey(long prontuarioId, int chunkIndex) {
+    }
+
+    public record SynthesisRequest(
+            @NotBlank @Size(max = 2000) String pergunta,
+            @NotEmpty @Size(max = 4) List<@Valid HydratedChunk> trechos) {
+    }
+
+    public record HydratedChunk(@NotBlank @Size(max = 12000) String texto) {
+    }
+
+    public record SynthesisResponse(String resposta) {
     }
 
     public record IndexRequest(
+            @NotNull @Positive Long prontuarioId,
             @NotNull @Positive Long pacienteId,
             @NotNull @Positive Long consultaId,
             @NotNull LocalDate dataConsulta,

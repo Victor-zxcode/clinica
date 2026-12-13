@@ -7,20 +7,28 @@ import com.microclinicplus.api.auth.TotpSecretCipher;
 import com.microclinicplus.api.auth.TotpSecretMigration;
 import com.microclinicplus.api.auth.UserAccount;
 import com.microclinicplus.api.auth.UserAccountRepository;
-import com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySearchResponse;
-import com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySource;
+import com.microclinicplus.api.clinic.ClinicContracts.RagCandidateResponse;
+import com.microclinicplus.api.clinic.ClinicContracts.RagSynthesisResponse;
+import com.microclinicplus.api.clinic.ClinicContracts.SemanticHistoryCandidate;
+import com.microclinicplus.api.clinic.ClinicService;
+import com.microclinicplus.api.clinic.MedicalDataCipher;
 import com.microclinicplus.api.clinic.RagIndexRequest;
+import com.microclinicplus.api.clinic.RagOutboxProcessor;
+import com.microclinicplus.api.clinic.RagOutboxRepository;
 import com.microclinicplus.api.clinic.RagServiceClient;
 import com.microclinicplus.api.patient.PatientAudit;
 import com.microclinicplus.api.patient.PatientAuditRepository;
 import com.warrenstrange.googleauth.GoogleAuthenticator;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.servlet.http.Cookie;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,17 +56,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+
+import org.springframework.web.client.RestClientException;
 
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(properties = {
 		"app.auth.bootstrap-token=test-bootstrap-token-that-is-at-least-thirty-two-characters",
 		"app.jwt.secret=test-signing-secret-that-is-long-enough-for-tests",
 		"app.medical-data.key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-		"app.totp.encryption-key=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+		"app.totp.encryption-key=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+		"app.rag.outbox.enabled=false"
 })
 @AutoConfigureMockMvc
 class MicroClinicplusApiApplicationTests {
@@ -85,6 +99,15 @@ class MicroClinicplusApiApplicationTests {
 	private JdbcTemplate jdbcTemplate;
 
 	@Autowired
+	private RagOutboxRepository ragOutboxRepository;
+
+	@Autowired
+	private MedicalDataCipher medicalDataCipher;
+
+	@Autowired
+	private ObjectMapper objectMapper;
+
+	@Autowired
 	private TotpSecretCipher totpSecretCipher;
 
 	@Autowired
@@ -98,7 +121,8 @@ class MicroClinicplusApiApplicationTests {
 
 	@BeforeEach
 	void resetTestData() {
-		jdbcTemplate.execute("TRUNCATE TABLE tb_medicos, tb_auditoria_lgpd, tb_pacientes RESTART IDENTITY CASCADE");
+		jdbcTemplate.execute("TRUNCATE TABLE rag_outbox_events, tb_medicos, tb_auditoria_lgpd, tb_pacientes "
+				+ "RESTART IDENTITY CASCADE");
 		sessions.deleteAll();
 		users.deleteAll();
 		jdbcTemplate.update("UPDATE tb_admin_bootstrap SET concluido = FALSE WHERE id = 1");
@@ -107,6 +131,154 @@ class MicroClinicplusApiApplicationTests {
 
 	@Test
 	void contextLoads() {
+	}
+
+	@Test
+	void claimsOutboxEventsInOrderForSameClinicalRecord() {
+		UUID firstEventId = UUID.fromString("a30df311-44a0-491f-a738-1f54f8edcc35");
+		UUID secondEventId = UUID.fromString("b41ef422-55b1-4020-a849-2f65f9fedd46");
+		jdbcTemplate.update("""
+				INSERT INTO rag_outbox_events (
+					id, aggregate_type, aggregate_id, payload, status, attempt_count, max_attempts,
+					next_retry_at, created_at, updated_at
+				) VALUES (?, 'PRONTUARIO', 'ordered-record', 'encrypted-payload', 'PENDING', 0, 5,
+					CURRENT_TIMESTAMP, CURRENT_TIMESTAMP - INTERVAL '1 second', CURRENT_TIMESTAMP)
+				""", firstEventId);
+		jdbcTemplate.update("""
+				INSERT INTO rag_outbox_events (
+					id, aggregate_type, aggregate_id, payload, status, attempt_count, max_attempts,
+					next_retry_at, created_at, updated_at
+				) VALUES (?, 'PRONTUARIO', 'ordered-record', 'encrypted-payload', 'PENDING', 0, 5,
+					CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+				""", secondEventId);
+
+		org.assertj.core.api.Assertions.assertThat(ragOutboxRepository.claimNextEvent().orElseThrow().id())
+				.isEqualTo(firstEventId);
+		org.assertj.core.api.Assertions.assertThat(ragOutboxRepository.claimNextEvent()).isEmpty();
+
+		ragOutboxRepository.markCompleted(firstEventId);
+
+		org.assertj.core.api.Assertions.assertThat(ragOutboxRepository.claimNextEvent().orElseThrow().id())
+				.isEqualTo(secondEventId);
+	}
+
+	@Test
+	void retriesRagIndexingFromOutboxAndCompletesAfterTemporaryFailure() throws Exception {
+		UUID eventId = UUID.fromString("c52ff533-66c2-4131-a95a-306f0a0fee57");
+		RagIndexRequest request = new RagIndexRequest(
+				42L, 12L, 42L, LocalDate.of(2026, 12, 12), "Dra. Teste", "Queixa principal",
+				"Anamnese confidencial", null, "R51", "Conduta", List.of(), List.of(), List.of());
+		String payload = objectMapper.writeValueAsString(request);
+		ragOutboxRepository.enqueue(eventId, "PRONTUARIO", "42", medicalDataCipher.encrypt(payload));
+		org.mockito.Mockito.doThrow(new RestClientException("temporary upstream failure"))
+				.doNothing().when(ragServiceClient).index(request);
+		RagOutboxProcessor processor = new RagOutboxProcessor(
+				ragOutboxRepository, ragServiceClient, objectMapper, medicalDataCipher,
+				org.mockito.Mockito.mock(ClinicService.class));
+
+		processor.processPendingEvents();
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT status FROM rag_outbox_events WHERE id = ?", String.class, eventId))
+				.isEqualTo("PENDING");
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT attempt_count FROM rag_outbox_events WHERE id = ?", Integer.class, eventId))
+				.isEqualTo(1);
+
+		jdbcTemplate.update("""
+				UPDATE rag_outbox_events
+				SET next_retry_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+				WHERE id = ?
+				""", eventId);
+		processor.processPendingEvents();
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT status FROM rag_outbox_events WHERE id = ?", String.class, eventId))
+				.isEqualTo("COMPLETED");
+		verify(ragServiceClient, times(2)).index(request);
+	}
+
+	@Test
+	void movesPersistentlyFailingOutboxEventToDeadLetterQueue() throws Exception {
+		UUID eventId = UUID.fromString("d63ff644-77d3-4242-b06b-417a1b1ff068");
+		RagIndexRequest request = new RagIndexRequest(
+				43L, 12L, 43L, LocalDate.of(2026, 12, 12), "Dra. Teste", "Queixa principal",
+				"Anamnese confidencial", null, "R51", "Conduta", List.of(), List.of(), List.of());
+		String payload = objectMapper.writeValueAsString(request);
+		ragOutboxRepository.enqueue(eventId, "PRONTUARIO", "43", medicalDataCipher.encrypt(payload));
+		org.mockito.Mockito.doThrow(new RestClientException("persistent upstream failure"))
+				.when(ragServiceClient).index(request);
+		RagOutboxProcessor processor = new RagOutboxProcessor(
+				ragOutboxRepository, ragServiceClient, objectMapper, medicalDataCipher,
+				org.mockito.Mockito.mock(ClinicService.class));
+
+		for (int attempt = 1; attempt <= 5; attempt++) {
+			processor.processPendingEvents();
+			org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+					"SELECT attempt_count FROM rag_outbox_events WHERE id = ?", Integer.class, eventId))
+					.isEqualTo(attempt);
+			if (attempt < 5) {
+				org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+						"SELECT status FROM rag_outbox_events WHERE id = ?", String.class, eventId))
+						.isEqualTo("PENDING");
+				jdbcTemplate.update("""
+						UPDATE rag_outbox_events
+						SET next_retry_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+						WHERE id = ?
+						""", eventId);
+			}
+		}
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT status FROM rag_outbox_events WHERE id = ?", String.class, eventId))
+				.isEqualTo("FAILED_DLQ");
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT next_retry_at FROM rag_outbox_events WHERE id = ?",
+				java.sql.Timestamp.class, eventId)).isNull();
+		verify(ragServiceClient, times(5)).index(request);
+	}
+
+	@Test
+	void postgresContainerProvidesPostgisAndVector768Support() {
+		List<String> availableExtensions = jdbcTemplate.queryForList("""
+				SELECT name FROM pg_available_extensions
+				WHERE name IN ('postgis', 'vector') ORDER BY name
+				""", String.class);
+		org.assertj.core.api.Assertions.assertThat(availableExtensions)
+				.containsExactly("postgis", "vector");
+
+		List<String> installedExtensions = jdbcTemplate.queryForList("""
+				SELECT extname FROM pg_extension
+				WHERE extname IN ('postgis', 'vector') ORDER BY extname
+				""", String.class);
+		org.assertj.core.api.Assertions.assertThat(installedExtensions)
+				.containsExactly("postgis", "vector");
+
+		String embeddingType = jdbcTemplate.queryForObject("""
+				SELECT format_type(attribute.atttypid, attribute.atttypmod)
+				FROM pg_attribute attribute
+				WHERE attribute.attrelid = 'tb_prontuario_embeddings'::regclass
+				  AND attribute.attname = 'embedding' AND NOT attribute.attisdropped
+				""", String.class);
+		org.assertj.core.api.Assertions.assertThat(embeddingType).isEqualTo("vector(768)");
+
+		List<String> embeddingColumns = jdbcTemplate.queryForList("""
+				SELECT column_name FROM information_schema.columns
+				WHERE table_name = 'tb_prontuario_embeddings'
+				""", String.class);
+		org.assertj.core.api.Assertions.assertThat(embeddingColumns)
+				.containsExactlyInAnyOrder("embedding_id", "embedding", "prontuario_id", "chunk_index");
+		Boolean lookupIndexExists = jdbcTemplate.queryForObject(
+				"SELECT to_regclass('idx_prontuario_embeddings_lookup') IS NOT NULL", Boolean.class);
+		org.assertj.core.api.Assertions.assertThat(lookupIndexExists).isTrue();
+		Boolean vectorIndexExists = jdbcTemplate.queryForObject(
+				"SELECT to_regclass('idx_prontuario_embeddings_vector') IS NOT NULL", Boolean.class);
+		org.assertj.core.api.Assertions.assertThat(vectorIndexExists).isTrue();
+
+		String zeroVector = "[" + "0,".repeat(767) + "0]";
+		Integer dimension = jdbcTemplate.queryForObject(
+				"SELECT vector_dims(?::vector(768))", Integer.class, zeroVector);
+		org.assertj.core.api.Assertions.assertThat(dimension).isEqualTo(768);
 	}
 
 	@Test
@@ -1219,24 +1391,49 @@ class MicroClinicplusApiApplicationTests {
 	void semanticHistorySearchIsRestrictedToDoctorsAndAdminsAndAudited() throws Exception {
 		ClinicFixture fixture = createClinicFixture(true);
 		var receptionist = actor("reception@example.test", Role.ROLE_RECEPCAO);
-		mockMvc.perform(post("/api/v1/consultas")
-						.with(csrf()).with(receptionist)
-						.contentType(MediaType.APPLICATION_JSON)
-						.content(appointmentBody(fixture, fixture.inicio())))
-				.andExpect(status().isCreated());
+		var doctor = actor("doctor@example.test", Role.ROLE_MEDICO);
+		String appointment = mockMvc.perform(post("/api/v1/consultas")
+					.with(csrf()).with(receptionist)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long appointmentId = objectMapper.readTree(appointment).get("id").asLong();
+		jdbcTemplate.update("""
+				UPDATE tb_consultas
+				SET data_hora_inicio = ?, data_hora_fim = ?, status = 'CONFIRMADA'
+				WHERE id = ?
+				""", java.time.OffsetDateTime.now().minusHours(1),
+				java.time.OffsetDateTime.now().minusMinutes(30), appointmentId);
+		String createdRecord = mockMvc.perform(post("/api/v1/prontuarios")
+					.with(csrf()).with(doctor)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+							{"consultaId":%d,"queixaPrincipal":"Acompanhamento de alergia",
+							 "anamnese":"%s",
+							 "exameFisico":null,"diagnosticoCid10":"R51",
+							 "condutaMedica":"Manter acompanhamento clínico."}
+							""".formatted(appointmentId,
+								"Anamnese autorizada. ".repeat(55)
+									+ " HIDRATED_CHUNK_MARKER: alergia registrada a penicilina.")))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		org.assertj.core.api.Assertions.assertThat(objectMapper.readTree(createdRecord).path("anamnese").asText())
+				.contains("HIDRATED_CHUNK_MARKER");
+		long recordId = objectMapper.readTree(createdRecord).get("id").asLong();
 
-		SemanticHistorySearchResponse answer = new SemanticHistorySearchResponse(
-				"Não há registros anteriores sobre alergias.",
-				List.of(new SemanticHistorySource(12, java.time.LocalDate.now(), "Médico de Teste")));
-		when(ragServiceClient.search(fixture.pacienteId(), "Checar Alergias")).thenReturn(answer);
+		when(ragServiceClient.retrieveCandidates(fixture.pacienteId(), "Checar Alergias"))
+				.thenReturn(new RagCandidateResponse(List.of(new SemanticHistoryCandidate(recordId, 2))));
+		when(ragServiceClient.synthesize(eq(fixture.pacienteId()), eq("Checar Alergias"), anyList()))
+				.thenReturn(new RagSynthesisResponse("Há alergia registrada a penicilina."));
 		String body = "{\"pergunta\":\"Checar Alergias\"}";
 
 		mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
 					.with(csrf()).with(actor("doctor@example.test", Role.ROLE_MEDICO))
 					.contentType(MediaType.APPLICATION_JSON).content(body))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.resposta").value(answer.resposta()))
-				.andExpect(jsonPath("$.fontes[0].consultaId").value(12));
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.resposta").value("Há alergia registrada a penicilina."))
+			.andExpect(jsonPath("$.fontes[0].consultaId").value(appointmentId));
 
 		mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
 					.with(csrf()).with(actor("reception@example.test", Role.ROLE_RECEPCAO))
@@ -1254,10 +1451,72 @@ class MicroClinicplusApiApplicationTests {
 					.contentType(MediaType.APPLICATION_JSON).content(body))
 				.andExpect(status().isOk());
 
-		verify(ragServiceClient, times(2)).search(fixture.pacienteId(), "Checar Alergias");
+		verify(ragServiceClient, times(2)).retrieveCandidates(fixture.pacienteId(), "Checar Alergias");
+		verify(ragServiceClient, times(2)).synthesize(eq(fixture.pacienteId()), eq("Checar Alergias"),
+				argThat(chunks -> chunks.size() == 1
+						&& chunks.getFirst().texto().contains("HIDRATED_CHUNK_MARKER")));
 		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
 				"SELECT COUNT(*) FROM tb_auditoria_lgpd WHERE acao = 'BUSCA_SEMANTICA_HISTORICO'", Long.class))
 				.isEqualTo(2L);
+	}
+
+	@Test
+	void semanticHistoryRejectsForeignAndStaleCandidatesWithoutSynthesizing() throws Exception {
+		ClinicFixture fixture = createClinicFixture(true);
+		var receptionist = actor("reception@example.test", Role.ROLE_RECEPCAO);
+		var doctor = actor("doctor@example.test", Role.ROLE_MEDICO);
+		mockMvc.perform(post("/api/v1/consultas")
+					.with(csrf()).with(receptionist)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(appointmentBody(fixture, fixture.inicio())))
+				.andExpect(status().isCreated());
+
+		long otherPatientId = createPatient("935.411.347-80");
+		java.time.OffsetDateTime otherAppointmentTime = fixture.inicio().plusHours(1);
+		String otherAppointment = mockMvc.perform(post("/api/v1/consultas")
+					.with(csrf()).with(receptionist)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+							{"pacienteId":%d,"medicoId":%d,"inicio":"%s","modalidade":"PARTICULAR"}
+							""".formatted(otherPatientId, fixture.medicoId(), otherAppointmentTime)))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long otherAppointmentId = objectMapper.readTree(otherAppointment).get("id").asLong();
+		jdbcTemplate.update("""
+				UPDATE tb_consultas
+				SET data_hora_inicio = ?, data_hora_fim = ?, status = 'CONFIRMADA'
+				WHERE id = ?
+				""", java.time.OffsetDateTime.now().minusHours(1),
+				java.time.OffsetDateTime.now().minusMinutes(30), otherAppointmentId);
+		String foreignRecord = mockMvc.perform(post("/api/v1/prontuarios")
+					.with(csrf()).with(doctor)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+							{"consultaId":%d,"queixaPrincipal":"Registro externo",
+							 "anamnese":"FOREIGN_RECORD_MARKER: não deve ser compartilhado.",
+							 "condutaMedica":"Acompanhamento."}
+							""".formatted(otherAppointmentId)))
+				.andExpect(status().isCreated())
+				.andReturn().getResponse().getContentAsString();
+		long foreignRecordId = objectMapper.readTree(foreignRecord).get("id").asLong();
+		String question = "Quais alergias estão registradas?";
+		when(ragServiceClient.retrieveCandidates(fixture.pacienteId(), question))
+				.thenReturn(new RagCandidateResponse(List.of(
+						new SemanticHistoryCandidate(foreignRecordId, 0),
+						new SemanticHistoryCandidate(Long.MAX_VALUE, 0))));
+
+		String response = mockMvc.perform(post("/api/v1/pacientes/{patientId}/ia-search", fixture.pacienteId())
+					.with(csrf()).with(doctor)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"pergunta\":\"" + question + "\"}"))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+
+		org.assertj.core.api.Assertions.assertThat(objectMapper.readTree(response).path("resposta").asText())
+				.isEqualTo("Não há registros anteriores sobre a questão.");
+		org.assertj.core.api.Assertions.assertThat(response).doesNotContain("FOREIGN_RECORD_MARKER");
+		verify(ragServiceClient).retrieveCandidates(fixture.pacienteId(), question);
+		verify(ragServiceClient, never()).synthesize(eq(fixture.pacienteId()), eq(question), anyList());
 	}
 
 	@Test
@@ -1297,7 +1556,11 @@ class MicroClinicplusApiApplicationTests {
 				.andReturn().getResponse().getContentAsString();
 		long recordId = com.fasterxml.jackson.databind.json.JsonMapper.builder().build()
 				.readTree(recordResponse).get("id").asLong();
-		verify(ragServiceClient).index(any(RagIndexRequest.class));
+		String outboxPayload = jdbcTemplate.queryForObject(
+				"SELECT payload FROM rag_outbox_events WHERE aggregate_id = ?",
+				String.class, Long.toString(recordId));
+		org.assertj.core.api.Assertions.assertThat(outboxPayload)
+				.startsWith("v1:").doesNotContain("anamnese confidencial");
 		String encryptedAnamnesis = jdbcTemplate.queryForObject(
 				"SELECT anamnese_cifrada FROM tb_prontuarios WHERE id = ?", String.class, recordId);
 		org.assertj.core.api.Assertions.assertThat(encryptedAnamnesis)
@@ -1309,7 +1572,9 @@ class MicroClinicplusApiApplicationTests {
 						.content("{\"texto\":\"Correção complementar\"}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.titulo").value("Correção complementar"));
-		verify(ragServiceClient, times(2)).index(any(RagIndexRequest.class));
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM rag_outbox_events WHERE aggregate_id = ?",
+				Long.class, Long.toString(recordId))).isEqualTo(2L);
 		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
 				"SELECT anamnese_cifrada FROM tb_prontuarios WHERE id = ?", String.class, recordId))
 				.isEqualTo(encryptedAnamnesis);
