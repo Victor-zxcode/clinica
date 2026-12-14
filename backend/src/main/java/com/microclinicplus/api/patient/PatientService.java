@@ -319,6 +319,7 @@ public class PatientService {
         return new PatientAuditResponse(
                 audit.getId(),
                 audit.getUsuarioId(),
+                audit.getPapel(),
                 audit.getPacienteId(),
                 audit.getAcao(),
                 audit.getDetalhes(),

@@ -26,6 +26,7 @@ public class UserProvisioningService {
     private final TotpSecretCipher totpSecretCipher;
     private final GoogleAuthenticator authenticator = new GoogleAuthenticator();
     private final byte[] bootstrapTokenHash;
+    private final String allowedDevEmail;
 
     public UserProvisioningService(
             UserAccountRepository users,
@@ -33,7 +34,8 @@ public class UserProvisioningService {
             JdbcTemplate jdbcTemplate,
             PatientRepository patients,
             TotpSecretCipher totpSecretCipher,
-            @Value("${app.auth.bootstrap-token:}") String bootstrapToken) {
+            @Value("${app.auth.bootstrap-token:}") String bootstrapToken,
+            @Value("${app.security.dev-allowed-email:dev@microclinic.com}") String allowedDevEmail) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
@@ -43,6 +45,7 @@ public class UserProvisioningService {
             throw new IllegalStateException("BOOTSTRAP_TOKEN must contain at least 32 characters.");
         }
         this.bootstrapTokenHash = sha256(bootstrapToken);
+        this.allowedDevEmail = allowedDevEmail.trim().toLowerCase(java.util.Locale.ROOT);
     }
 
     @Transactional
@@ -73,6 +76,12 @@ public class UserProvisioningService {
 
     @Transactional
     public ProvisionedUserResponse provisionUser(ProvisionUserRequest request) {
+        if (request.role() == Role.ROLE_DEV
+                && !request.email().trim().equalsIgnoreCase(allowedDevEmail)) {
+            throw new AuthException(
+                    HttpStatus.FORBIDDEN,
+                    "A atribuição da ROLE_DEV é restrita ao e-mail de desenvolvimento configurado.");
+        }
         UserAccount user = createUser(
                 request.name(),
                 request.email(),

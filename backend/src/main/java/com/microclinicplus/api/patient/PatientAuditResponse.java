@@ -5,6 +5,7 @@ import java.time.Instant;
 public record PatientAuditResponse(
         Long id,
         Long usuarioId,
+        String papel,
         Long pacienteId,
         String acao,
         String detalhes,

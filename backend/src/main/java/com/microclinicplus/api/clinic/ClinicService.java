@@ -76,7 +76,8 @@ public class ClinicService {
     @Transactional
     public DoctorResponse saveDoctor(DoctorRequest request) {
         UserAccount user = users.findById(request.usuarioId())
-                .filter(account -> account.isAtivo() && account.getRole() == Role.ROLE_MEDICO)
+                .filter(account -> account.isAtivo()
+                        && (account.getRole() == Role.ROLE_MEDICO || account.getRole() == Role.ROLE_DEV))
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "O usuário informado não é um médico ativo."));
         try {
@@ -313,10 +314,11 @@ public class ClinicService {
         UserAccount actor = requireActor(actorEmail);
         AppointmentResponse appointment = appointment(appointmentId);
         ensureAppointmentAccess(appointment, actor);
-        if (role == Role.ROLE_MEDICO && !List.of("REALIZADA", "FALTA").contains(status)) {
+        if ((role == Role.ROLE_MEDICO || role == Role.ROLE_DEV)
+                && !List.of("REALIZADA", "FALTA").contains(status)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "O médico só pode concluir ou registrar falta.");
         }
-        if (role != Role.ROLE_MEDICO && !List.of("CONFIRMADA").contains(status)) {
+        if (role != Role.ROLE_MEDICO && role != Role.ROLE_DEV && !List.of("CONFIRMADA").contains(status)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Esse perfil não pode concluir o atendimento.");
         }
         if (!List.of("AGENDADA", "CONFIRMADA").contains(appointment.status())) {
@@ -339,7 +341,7 @@ public class ClinicService {
         UserAccount actor = requireActor(actorEmail);
         AppointmentResponse appointment = appointment(request.consultaId());
         ensureAppointmentAccess(appointment, actor);
-        if (actor.getRole() != Role.ROLE_MEDICO) {
+        if (actor.getRole() != Role.ROLE_MEDICO && actor.getRole() != Role.ROLE_DEV) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Somente o médico responsável pode registrar o prontuário.");
         }
         if (!"CONFIRMADA".equals(appointment.status()) || appointment.fim().isAfter(OffsetDateTime.now())) {
@@ -389,7 +391,7 @@ public class ClinicService {
         UserAccount actor = requireActor(actorEmail);
         String sql;
         Object ownerId;
-        if (actor.getRole() == Role.ROLE_MEDICO) {
+        if (actor.getRole() == Role.ROLE_MEDICO || actor.getRole() == Role.ROLE_DEV) {
             sql = """
                     SELECT r.id FROM tb_prontuarios r
                     JOIN tb_medicos m ON m.id = r.medico_id
@@ -436,7 +438,9 @@ public class ClinicService {
             String actorEmail,
             String ip) {
         UserAccount actor = requireActor(actorEmail);
-        if (actor.getRole() != Role.ROLE_MEDICO && actor.getRole() != Role.ROLE_ADMIN) {
+        if (actor.getRole() != Role.ROLE_MEDICO
+                && actor.getRole() != Role.ROLE_ADMIN
+                && actor.getRole() != Role.ROLE_DEV) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Perfil sem acesso à busca semântica clínica.");
         }
         Boolean activePatient = jdbc.queryForObject(
@@ -683,12 +687,12 @@ public class ClinicService {
         long activeAppointments = appointments.stream()
                 .filter(item -> !List.of("CANCELADA", "FALTA").contains(item.status()))
                 .count();
-        Long pendingConsent = role == Role.ROLE_RECEPCAO || role == Role.ROLE_ADMIN
+        Long pendingConsent = role == Role.ROLE_RECEPCAO || role == Role.ROLE_ADMIN || role == Role.ROLE_DEV
                 ? jdbc.queryForObject(
                     "SELECT COUNT(*) FROM tb_pacientes WHERE ativo = TRUE AND termo_lgpd_aceito = FALSE",
                     Long.class)
                 : 0L;
-        BigDecimal revenue = role == Role.ROLE_RECEPCAO || role == Role.ROLE_ADMIN
+        BigDecimal revenue = role == Role.ROLE_RECEPCAO || role == Role.ROLE_ADMIN || role == Role.ROLE_DEV
                 ? cashSummary(date).total()
                 : BigDecimal.ZERO;
         long scheduledSlots = role == Role.ROLE_MEDICO
@@ -800,7 +804,7 @@ public class ClinicService {
         }
         Map<String, Object> record = records.getFirst();
         long patientId = ((Number) record.get("paciente_id")).longValue();
-        if (actor.getRole() == Role.ROLE_MEDICO) {
+        if (actor.getRole() == Role.ROLE_MEDICO || actor.getRole() == Role.ROLE_DEV) {
             Long doctorUserId = jdbc.queryForObject(
                     "SELECT usuario_id FROM tb_medicos WHERE id = ?", Long.class, record.get("medico_id"));
             if (!actor.getId().equals(doctorUserId)) {
@@ -816,7 +820,7 @@ public class ClinicService {
     }
 
     private long requireOwningDoctor(long recordId, UserAccount actor) {
-        if (actor.getRole() != Role.ROLE_MEDICO) {
+        if (actor.getRole() != Role.ROLE_MEDICO && actor.getRole() != Role.ROLE_DEV) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Somente o médico responsável pode editar dados clínicos.");
         }
         authorizeClinicalAccess(recordId, actor);
@@ -880,7 +884,7 @@ public class ClinicService {
     }
 
     private void ensureAppointmentAccess(AppointmentResponse appointment, UserAccount actor) {
-        if (actor.getRole() == Role.ROLE_MEDICO) {
+        if (actor.getRole() == Role.ROLE_MEDICO || actor.getRole() == Role.ROLE_DEV) {
             Long doctorUserId = jdbc.queryForObject(
                     "SELECT usuario_id FROM tb_medicos WHERE id = ?", Long.class, appointment.medicoId());
             if (!actor.getId().equals(doctorUserId)) {

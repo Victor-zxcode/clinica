@@ -20,6 +20,9 @@ public class PatientAudit {
     @Column(name = "usuario_id", nullable = false)
     private Long usuarioId;
 
+    @Column(name = "papel", length = 30, insertable = false, updatable = false)
+    private String papel;
+
     @Column(name = "paciente_id", nullable = false)
     private Long pacienteId;
 
@@ -59,6 +62,10 @@ public class PatientAudit {
 
     public Long getUsuarioId() {
         return usuarioId;
+    }
+
+    public String getPapel() {
+        return papel;
     }
 
     public Long getPacienteId() {

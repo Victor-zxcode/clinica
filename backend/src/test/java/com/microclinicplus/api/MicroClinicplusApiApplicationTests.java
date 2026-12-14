@@ -932,6 +932,7 @@ class MicroClinicplusApiApplicationTests {
 		createActor("admin@example.test", "111.222.333-44", Role.ROLE_ADMIN);
 		createActor("reception@example.test", "222.333.444-55", Role.ROLE_RECEPCAO);
 		createActor("doctor@example.test", "333.444.555-66", Role.ROLE_MEDICO);
+		createActor("dev@example.test", "444.555.666-77", Role.ROLE_DEV);
 
 		mockMvc.perform(post("/api/v1/pacientes")
 						.with(csrf())
@@ -946,6 +947,12 @@ class MicroClinicplusApiApplicationTests {
 								.authorities(new SimpleGrantedAuthority(Role.ROLE_ADMIN.name()))))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.content.length()").value(2));
+
+		mockMvc.perform(get("/api/v1/auditoria/pacientes")
+						.with(user("dev@example.test")
+								.authorities(new SimpleGrantedAuthority(Role.ROLE_DEV.name()))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content[0].papel").value(Role.ROLE_RECEPCAO.name()));
 
 		for (Role role : new Role[] {Role.ROLE_MEDICO, Role.ROLE_RECEPCAO}) {
 			String email = role == Role.ROLE_MEDICO ? "doctor@example.test" : "reception@example.test";
@@ -1124,7 +1131,9 @@ class MicroClinicplusApiApplicationTests {
 				Role.ROLE_ADMIN, "admin@example.test",
 				Role.ROLE_MEDICO, "doctor@example.test",
 				Role.ROLE_RECEPCAO, "reception@example.test",
-				Role.ROLE_PACIENTE, "patient@example.test");
+				Role.ROLE_PACIENTE, "patient@example.test",
+				Role.ROLE_DEV, "dev@example.test");
+		createActor("dev@example.test", "444.555.666-77", Role.ROLE_DEV);
 		String date = fixture.inicio().toLocalDate().toString();
 		List<AccessRoute> routes = List.of(
 				new AccessRoute("GET", "/api/v1/pacientes", null,
@@ -1203,7 +1212,10 @@ class MicroClinicplusApiApplicationTests {
 
 		for (AccessRoute route : routes) {
 			for (Role role : Role.values()) {
-				boolean allowed = route.allowedRoles().contains(role);
+				boolean allowed = route.allowedRoles().contains(role)
+						|| role == Role.ROLE_DEV
+								&& !route.path().equals("/api/v1/pacientes/me")
+									&& !route.path().equals("/api/v1/pacientes/me/consentimento");
 				String path = route.method().equals("DELETE") && allowed
 						? "/api/v1/pacientes/999999999"
 						: route.path();
