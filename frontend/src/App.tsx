@@ -317,10 +317,10 @@ function App() {
     <main className="login-layout">
       <aside className="brand-panel" aria-labelledby="brand-name">
         <div className="brand-content">
-          <a className="brand" href="./" aria-label="Micro-ClinicPlus, página inicial">
+          <a className="brand" href="./" aria-label="Clínica, página inicial">
             <span className="brand-mark"><Icon name="shield" /></span>
             <span className="brand-copy">
-              <span className="brand-name" id="brand-name">Micro-ClinicPlus</span>
+              <span className="brand-name" id="brand-name">Clínica</span>
               <span className="brand-caption">Gestão clínica integrada</span>
             </span>
           </a>
@@ -332,28 +332,7 @@ function App() {
               recepção e gestão da clínica.
             </p>
           </section>
-          <div className="security-points" aria-label="Compromissos de segurança">
-            <article className="security-point">
-              <span className="point-icon"><Icon name="shield" /></span>
-              <span>
-                <strong>Acesso por perfil</strong>
-                <span>Permissões para cada função na clínica.</span>
-              </span>
-            </article>
-            <article className="security-point">
-              <span className="point-icon"><Icon name="lock" /></span>
-              <span>
-                <strong>Privacidade em primeiro lugar</strong>
-                <span>Proteção dos dados clínicos e pessoais.</span>
-              </span>
-            </article>
-          </div>
         </div>
-        <footer className="compliance">
-          <span><Icon name="lock" /> Acesso seguro</span>
-          <span className="compliance-divider" aria-hidden="true" />
-          <span>Compromisso com a LGPD</span>
-        </footer>
       </aside>
 
       <section className="form-panel" aria-labelledby="form-title">
@@ -542,7 +521,7 @@ function App() {
             </p>
           )}
         </div>
-        <footer className="page-footer">Micro-ClinicPlus <span aria-hidden="true">·</span> Acesso restrito</footer>
+        <footer className="page-footer">Clínica <span aria-hidden="true">·</span> Acesso restrito</footer>
       </section>
     </main>
   )

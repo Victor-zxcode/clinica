@@ -4,28 +4,46 @@ import static com.microclinicplus.api.clinic.ClinicContracts.RagCandidateRespons
 import static com.microclinicplus.api.clinic.ClinicContracts.RagSynthesisRequest;
 import static com.microclinicplus.api.clinic.ClinicContracts.RagSynthesisResponse;
 import static com.microclinicplus.api.clinic.ClinicContracts.SemanticHistoryChunk;
-import static com.microclinicplus.api.clinic.ClinicContracts.SemanticHistorySearchRequest;
+import static com.microclinicplus.api.clinic.ClinicContracts.RagCandidateRequest;
 
 import java.util.List;
+import java.util.UUID;
+import java.time.Duration;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
+
+import reactor.core.publisher.Flux;
+import reactor.util.retry.Retry;
 
 @Service
 public class RagServiceClient {
 
+    private static final int STREAM_CONNECTION_RETRIES = 2;
+    private static final Pattern VALID_CORRELATION_ID = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
+
     private final RestClient restClient;
+    private final WebClient streamingWebClient;
     private final String internalToken;
     private final RagServiceResilience resilience;
 
     public RagServiceClient(
             RestClient.Builder builder,
+            WebClient ragStreamingWebClient,
             @Value("${app.rag.service-url}") String serviceUrl,
             @Value("${app.rag.internal-token:}") String internalToken,
             RagServiceResilience resilience) {
@@ -33,17 +51,25 @@ public class RagServiceClient {
                 .baseUrl(serviceUrl)
                 .requestInterceptor(new CorrelationIdInterceptor())
                 .build();
+        this.streamingWebClient = ragStreamingWebClient;
         this.internalToken = internalToken;
         this.resilience = resilience;
     }
 
-    public RagCandidateResponse retrieveCandidates(long patientId, String question) {
+    public RagCandidateResponse retrieveCandidates(long patientId, String question, List<Long> prontuarioIds) {
+        if (prontuarioIds == null || prontuarioIds.isEmpty()) {
+            return new RagCandidateResponse(List.of());
+        }
         requireInternalToken();
+        if (prontuarioIds.size() > ClinicContracts.MAX_AUTHORIZED_RECORD_IDS
+                || prontuarioIds.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new IllegalArgumentException("A lista de prontuários autorizados é inválida.");
+        }
         return resilient("retrieveCandidates", () -> {
             RagCandidateResponse response = restClient.post()
                     .uri("/internal/v1/pacientes/{patientId}/ia-candidates", patientId)
                     .header("X-Internal-Token", internalToken)
-                    .body(new SemanticHistorySearchRequest(question))
+                    .body(new RagCandidateRequest(question, List.copyOf(prontuarioIds)))
                     .retrieve()
                     .body(RagCandidateResponse.class);
             if (response == null || response.candidatos() == null) {
@@ -68,6 +94,31 @@ public class RagServiceClient {
             }
             return response;
         });
+    }
+
+    public Flux<String> streamSynthesis(
+            long patientId, String question, List<SemanticHistoryChunk> chunks) {
+        requireInternalToken();
+        String correlationId = MDC.get(CorrelationIdInterceptor.MDC_KEY);
+        if (correlationId == null || !VALID_CORRELATION_ID.matcher(correlationId).matches()) {
+            correlationId = UUID.randomUUID().toString();
+        }
+        AtomicBoolean fragmentEmitted = new AtomicBoolean();
+        return streamingWebClient.post()
+                .uri("/internal/v1/ia-synthesis/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .header("X-Internal-Token", internalToken)
+                .header(CorrelationIdInterceptor.CORRELATION_ID_HEADER, correlationId)
+                .bodyValue(new RagSynthesisRequest(question, chunks))
+                .retrieve()
+                .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
+                .map(ServerSentEvent::data)
+                .filter(fragment -> fragment != null)
+                .doOnNext(fragment -> fragmentEmitted.set(true))
+                .retryWhen(Retry.backoff(STREAM_CONNECTION_RETRIES, Duration.ofMillis(100))
+                        .filter(failure -> !fragmentEmitted.get()
+                                && failure instanceof WebClientRequestException));
     }
 
     public void index(RagIndexRequest request) {

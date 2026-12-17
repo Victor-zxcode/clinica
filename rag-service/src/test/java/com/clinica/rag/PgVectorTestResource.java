@@ -62,6 +62,7 @@ public class PgVectorTestResource implements QuarkusTestResourceLifecycleManager
                 "quarkus.datasource.jdbc.url", database.getJdbcUrl(),
                 "quarkus.datasource.username", database.getUsername(),
                 "quarkus.datasource.password", database.getPassword(),
+                "quarkus.langchain4j.ollama.devservices.enabled", "false",
                 "app.rag.internal-token", "test-internal-token");
     }
 

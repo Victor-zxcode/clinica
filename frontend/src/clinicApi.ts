@@ -99,6 +99,10 @@ export type ClinicalDocument = {
 }
 export type SemanticHistorySource = { consultaId: number; dataConsulta: string; medicoNome: string }
 export type SemanticHistorySearchResponse = { resposta: string; fontes: SemanticHistorySource[] }
+export type SemanticHistoryStreamHandlers = {
+  onToken: (fragment: string) => void
+  onSources: (sources: SemanticHistorySource[]) => void
+}
 
 export { ApiRequestError as ClinicApiError }
 
@@ -204,6 +208,114 @@ export async function clinicApi<T>(
   if (!response.ok) throw await apiErrorFromResponse(response)
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
+}
+
+export async function streamSemanticHistory(
+  patientId: number,
+  question: string,
+  accessToken: string,
+  handlers: SemanticHistoryStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = `/api/v1/pacientes/${patientId}/ia-search/stream?${new URLSearchParams({ pergunta: question })}`
+  const requestToken = currentAccessToken ?? accessToken
+  const send = (token: string) => apiFetch(path, {
+    method: 'GET',
+    credentials: 'include',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+    ...(signal ? { signal } : {}),
+  })
+
+  let response = await send(requestToken)
+  if (response.status === 401) {
+    let retryToken: string
+    try {
+      retryToken = currentAccessToken && currentAccessToken !== requestToken
+        ? currentAccessToken
+        : await refreshAccessToken(requestToken)
+    } catch (error) {
+      const latestToken = currentAccessToken
+      if (!latestToken || latestToken === requestToken) {
+        expireSession(requestToken)
+        throw error
+      }
+      retryToken = latestToken
+    }
+    if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
+    response = await send(retryToken)
+    if (response.status === 401) expireSession(retryToken)
+  }
+  if (!response.ok) throw await apiErrorFromResponse(response)
+  if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+    throw new ApiRequestError('A API retornou um formato inesperado para a busca do histórico.', response.status)
+  }
+  if (!response.body) {
+    throw new ApiRequestError('A transmissão do histórico foi encerrada antes de iniciar.', 0)
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let completed = false
+
+  const dispatch = (block: string) => {
+    let event = 'message'
+    const data: string[] = []
+    for (const line of block.split(/\r?\n/)) {
+      if (!line || line.startsWith(':')) continue
+      const separator = line.indexOf(':')
+      const field = separator < 0 ? line : line.slice(0, separator)
+      let value = separator < 0 ? '' : line.slice(separator + 1)
+      if (value.startsWith(' ')) value = value.slice(1)
+      if (field === 'event') event = value
+      if (field === 'data') data.push(value)
+    }
+    const payload = data.join('\n')
+    if (event === 'token') {
+      handlers.onToken(payload)
+    } else if (event === 'sources') {
+      try {
+        const sources: unknown = JSON.parse(payload)
+        if (!Array.isArray(sources)) throw new Error('Invalid sources payload')
+        handlers.onSources(sources as SemanticHistorySource[])
+      } catch {
+        throw new ApiRequestError('Não foi possível carregar as referências do histórico.', response.status)
+      }
+    } else if (event === 'complete') {
+      completed = true
+    } else if (event === 'error') {
+      throw new ApiRequestError(payload || 'Não foi possível concluir a busca do histórico clínico.', 500)
+    }
+  }
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      let boundary = /\r?\n\r?\n/.exec(buffer)
+      while (boundary) {
+        dispatch(buffer.slice(0, boundary.index))
+        buffer = buffer.slice(boundary.index + boundary[0].length)
+        boundary = /\r?\n\r?\n/.exec(buffer)
+      }
+      if (done) {
+        if (buffer.trim()) dispatch(buffer)
+        break
+      }
+    }
+  } catch (error) {
+    await reader.cancel(error).catch(() => undefined)
+    if (error instanceof TypeError && !signal?.aborted) {
+      throw new ApiRequestError('A transmissão do histórico foi interrompida. Verifique sua conexão e tente novamente.', 0)
+    }
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+
+  if (!completed) {
+    throw new ApiRequestError('A transmissão do histórico foi encerrada antes da conclusão.', 0)
+  }
 }
 
 export function localDateString(date = new Date()) {

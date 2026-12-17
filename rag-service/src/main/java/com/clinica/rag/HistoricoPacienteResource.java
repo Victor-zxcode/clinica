@@ -6,6 +6,7 @@ import static com.clinica.rag.RagContracts.SearchRequest;
 import static com.clinica.rag.RagContracts.SynthesisRequest;
 import static com.clinica.rag.RagContracts.SynthesisResponse;
 
+import io.smallrye.mutiny.Multi;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import jakarta.ws.rs.Consumes;
@@ -16,6 +17,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.inject.Inject;
+import org.jboss.resteasy.reactive.RestStreamElementType;
 
 @Path("/internal/v1")
 @Consumes(MediaType.APPLICATION_JSON)
@@ -36,13 +38,21 @@ public class HistoricoPacienteResource {
     public CandidateResponse retrieveCandidates(
             @PathParam("pacienteId") @Positive long pacienteId,
             @Valid SearchRequest request) {
-        return assistant.retrieveCandidates(pacienteId, request.pergunta());
+        return assistant.retrieveCandidates(request.pergunta(), request.prontuarioIds());
     }
 
     @POST
     @Path("/ia-synthesis")
     public SynthesisResponse synthesize(@Valid SynthesisRequest request) {
         return assistant.synthesize(request);
+    }
+
+    @POST
+    @Path("/ia-synthesis/stream")
+    @Produces(MediaType.SERVER_SENT_EVENTS)
+    @RestStreamElementType(MediaType.TEXT_PLAIN)
+    public Multi<String> synthesizeStream(@Valid SynthesisRequest request) {
+        return assistant.synthesizeStream(request);
     }
 
     @POST

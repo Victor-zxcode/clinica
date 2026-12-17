@@ -26,7 +26,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 
 @QuarkusTest
-@QuarkusTestResource(PgVectorTestResource.class)
+@QuarkusTestResource(value = PgVectorTestResource.class, restrictToAnnotatedClass = true)
 class HistoricoPacienteIndexerAtomicityTest {
 
     private static final long CONSULTA_ID = 9991L;

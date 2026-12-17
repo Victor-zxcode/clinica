@@ -14,6 +14,7 @@ import {
   formatCurrency,
   formatDateTime,
   localDateString,
+  streamSemanticHistory,
   type ApiPage,
   type Appointment,
   type CashSummary,
@@ -24,6 +25,7 @@ import {
   type Patient,
   type Payout,
   type SemanticHistorySearchResponse,
+  type SemanticHistorySource,
   type TimeSlot,
 } from './clinicApi'
 import './clinic.css'
@@ -871,31 +873,55 @@ function RecordPage({ role, accessToken }: { role: Role; accessToken: string }) 
 
 function SemanticRagPanel({ patientId, patientName, accessToken }: { patientId: number; patientName: string; accessToken: string }) {
   const [question, setQuestion] = useState('')
-  const [answers, setAnswers] = useState<Array<{ question: string; result: SemanticHistorySearchResponse }>>([])
+  const [answers, setAnswers] = useState<Array<{
+    question: string
+    result: SemanticHistorySearchResponse
+    complete: boolean
+  }>>([])
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const streamController = useRef<AbortController | null>(null)
   const quickPrompts = [
     { label: 'Checar alergias', question: 'Quais alergias estão registradas no histórico do paciente?' },
     { label: 'Histórico de hipertensão', question: 'Há histórico de hipertensão arterial nas consultas anteriores?' },
     { label: 'Últimos exames', question: 'Resuma os últimos exames registrados no histórico do paciente.' },
   ]
 
+  useEffect(() => () => streamController.current?.abort(), [])
+
   async function ask(value: string) {
     const trimmed = value.trim()
     if (!trimmed || loading) return
+    const answerIndex = answers.length
+    const controller = new AbortController()
+    streamController.current = controller
     setError('')
     setLoading(true)
+    setAnswers((items) => [...items, {
+      question: trimmed,
+      result: { resposta: '', fontes: [] },
+      complete: false,
+    }])
     try {
-      const result = await clinicApi<SemanticHistorySearchResponse>(
-        `/api/v1/pacientes/${patientId}/ia-search`, accessToken,
-        { method: 'POST', body: { pergunta: trimmed } },
-      )
-      setAnswers((items) => [...items, { question: trimmed, result }])
+      await streamSemanticHistory(patientId, trimmed, accessToken, {
+        onToken: (fragment) => setAnswers((items) => items.map((answer, index) => index === answerIndex
+          ? { ...answer, result: { ...answer.result, resposta: answer.result.resposta + fragment } }
+          : answer)),
+        onSources: (sources: SemanticHistorySource[]) => setAnswers((items) => items.map((answer, index) => index === answerIndex
+          ? { ...answer, result: { ...answer.result, fontes: sources } }
+          : answer)),
+      }, controller.signal)
+      setAnswers((items) => items.map((answer, index) => index === answerIndex
+        ? { ...answer, complete: true }
+        : answer))
       setQuestion('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível consultar o histórico.')
+      if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : 'Não foi possível consultar o histórico.')
+      }
     } finally {
-      setLoading(false)
+      if (streamController.current === controller) streamController.current = null
+      if (!controller.signal.aborted) setLoading(false)
     }
   }
 
@@ -912,18 +938,20 @@ function SemanticRagPanel({ patientId, patientName, accessToken }: { patientId: 
       {quickPrompts.map((prompt) => <button className="clinic-rag-prompt" type="button" key={prompt.label}
         disabled={loading} onClick={() => void ask(prompt.question)}>{prompt.label}</button>)}
     </div>
-    <div className="clinic-rag-messages" aria-live="polite" aria-label="Conversa sobre o histórico do paciente">
+    <div className="clinic-rag-messages" aria-live="polite" aria-busy={loading} aria-label="Conversa sobre o histórico do paciente">
       {answers.length === 0 && !loading && <p className="clinic-rag-empty">Faça uma pergunta para consultar os registros anteriores deste paciente.</p>}
       {answers.map((answer, index) => <article className="clinic-rag-exchange" key={`${index}-${answer.question}`}>
         <p className="clinic-rag-question">{answer.question}</p>
-        <div className="clinic-rag-answer"><p>{answer.result.resposta}</p>
+        <div className="clinic-rag-answer" aria-label={answer.complete ? 'Resposta concluída' : loading ? 'Resposta em geração' : 'Resposta parcial'}>
+          <p>{answer.result.resposta || (loading ? 'Preparando resposta...' : 'A resposta não foi concluída.')}</p>
+          <p className="clinic-rag-loading">{answer.complete ? 'Resposta concluída.' : loading ? 'Gerando resposta...' : 'Resposta parcial; a transmissão foi interrompida.'}</p>
           {answer.result.fontes.length > 0 && <div className="clinic-rag-sources">
             {answer.result.fontes.map((source) => <p key={source.consultaId}>Fonte: Consulta nº {source.consultaId} · {new Intl.DateTimeFormat('pt-BR').format(new Date(`${source.dataConsulta}T12:00:00`))} · {source.medicoNome}</p>)}
           </div>}
         </div>
       </article>)}
     </div>
-    {loading && <p className="clinic-rag-loading" role="status">Consultando histórico...</p>}
+    {loading && <p className="clinic-rag-loading" role="status">Consultando histórico e gerando resposta...</p>}
     {error && <p className="clinic-notice" role="alert">{error}</p>}
     <form className="clinic-rag-input" onSubmit={submit}>
       <input type="text" maxLength={2000} value={question} onChange={(event) => setQuestion(event.target.value)}

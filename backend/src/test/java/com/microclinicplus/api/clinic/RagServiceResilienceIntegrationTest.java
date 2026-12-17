@@ -26,6 +26,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.microclinicplus.api.clinic.ClinicContracts.RagCandidateResponse;
@@ -37,6 +38,7 @@ import com.microclinicplus.api.clinic.ClinicContracts.SemanticHistoryChunk;
         properties = {
                 "app.rag.service-url=http://localhost:8081",
                 "app.rag.internal-token=test-internal-token",
+                "spring.flyway.enabled=false",
                 "resilience4j.circuitbreaker.instances.ragService.sliding-window-size=4",
                 "resilience4j.circuitbreaker.instances.ragService.minimum-number-of-calls=4",
                 "resilience4j.retry.instances.ragService.wait-duration=1ms",
@@ -73,20 +75,20 @@ class RagServiceResilienceIntegrationTest {
                 .andExpect(header(CorrelationIdInterceptor.CORRELATION_ID_HEADER, "resilience-test-id"))
                 .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE).body("PHI must never be logged"));
 
-        RagCandidateResponse recovered = ragServiceClient.retrieveCandidates(17, "Quais alergias?");
+        RagCandidateResponse recovered = ragServiceClient.retrieveCandidates(17, "Quais alergias?", java.util.List.of(5L));
         assertEquals(0, recovered.candidatos().size());
 
         for (int attempt = 0; attempt < 3; attempt++) {
             ResponseStatusException unavailable = assertThrows(
                     ResponseStatusException.class,
-                    () -> ragServiceClient.retrieveCandidates(17, "Quais alergias?"));
+                    () -> ragServiceClient.retrieveCandidates(17, "Quais alergias?", java.util.List.of(5L)));
             assertEquals(HttpStatus.SERVICE_UNAVAILABLE, unavailable.getStatusCode());
             assertEquals(RagServiceResilience.UNAVAILABLE_MESSAGE, unavailable.getReason());
         }
 
         ResponseStatusException openCircuit = assertThrows(
                 ResponseStatusException.class,
-                () -> ragServiceClient.retrieveCandidates(17, "Quais alergias?"));
+                () -> ragServiceClient.retrieveCandidates(17, "Quais alergias?", java.util.List.of(5L)));
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, openCircuit.getStatusCode());
         assertEquals(RagServiceResilience.UNAVAILABLE_MESSAGE, openCircuit.getReason());
         server.verify();
@@ -124,6 +126,11 @@ class RagServiceResilienceIntegrationTest {
             RestClient.Builder builder = RestClient.builder();
             server = MockRestServiceServer.bindTo(builder).build();
             return builder;
+        }
+
+        @Bean
+        WebClient ragStreamingWebClient() {
+            return WebClient.builder().baseUrl("http://localhost:8081").build();
         }
     }
 }

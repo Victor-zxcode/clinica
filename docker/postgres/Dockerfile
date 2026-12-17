@@ -23,3 +23,6 @@ RUN for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do \
     && rm -rf /tmp/pgvector \
     && apt-get purge -y --auto-remove build-essential git postgresql-server-dev-16 \
     && rm -rf /var/lib/apt/lists/*
+
+COPY init/01_runtime_roles.sh /docker-entrypoint-initdb.d/01_runtime_roles.sh
+RUN chmod 0755 /docker-entrypoint-initdb.d/01_runtime_roles.sh

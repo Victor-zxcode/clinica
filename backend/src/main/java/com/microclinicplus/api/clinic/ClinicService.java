@@ -40,6 +40,9 @@ public class ClinicService {
     private final MedicalDataCipher cipher;
     private final RagOutboxService outboxService;
     private final RagServiceClient ragServiceClient;
+    private final ClinicalChunkFtsIndexer clinicalChunkFtsIndexer;
+    private final ClinicalChunkLexicalRanker lexicalRanker;
+    private final RrfRankerService rrfRanker;
     private final ZoneId clinicZone;
 
     public ClinicService(
@@ -48,12 +51,18 @@ public class ClinicService {
             MedicalDataCipher cipher,
             RagOutboxService outboxService,
             RagServiceClient ragServiceClient,
+            ClinicalChunkFtsIndexer clinicalChunkFtsIndexer,
+            ClinicalChunkLexicalRanker lexicalRanker,
+            RrfRankerService rrfRanker,
             @Value("${app.clinic.time-zone:America/Sao_Paulo}") String clinicTimeZone) {
         this.jdbc = jdbc;
         this.users = users;
         this.cipher = cipher;
         this.outboxService = outboxService;
         this.ragServiceClient = ragServiceClient;
+        this.clinicalChunkFtsIndexer = clinicalChunkFtsIndexer;
+        this.lexicalRanker = lexicalRanker;
+        this.rrfRanker = rrfRanker;
         this.clinicZone = ZoneId.of(clinicTimeZone);
     }
 
@@ -437,6 +446,71 @@ public class ClinicService {
             String question,
             String actorEmail,
             String ip) {
+        HistorySearchContext context = authorizeHistorySearch(patientId, actorEmail, ip);
+        List<Long> patientRecordIds = authorizedHistoryRecordIds(context);
+        Map<Long, ClinicalDocumentResponse> documentsByRecord = new LinkedHashMap<>();
+        List<RagIndexRequest> lexicalRecords = new ArrayList<>();
+        for (Long recordId : patientRecordIds) {
+            ClinicalDocumentResponse document = authorizedHistoryDocument(recordId, context);
+            if (document != null) {
+                documentsByRecord.put(recordId, document);
+                lexicalRecords.add(RagIndexRequest.from(document));
+            }
+        }
+        if (documentsByRecord.isEmpty()) {
+            return noHistoryRecords();
+        }
+        List<SemanticHistoryCandidate> candidates = ragServiceClient
+                .retrieveCandidates(context.patientId(), question, List.copyOf(documentsByRecord.keySet()))
+                .candidatos();
+
+        List<RrfRankerService.CandidateChunk> denseRank = new ArrayList<>();
+        Set<SemanticHistoryCandidate> seenCandidates = new HashSet<>();
+        for (SemanticHistoryCandidate candidate : candidates) {
+            if (candidate == null || candidate.prontuarioId() == null || candidate.prontuarioId() <= 0
+                    || candidate.chunkIndex() == null || candidate.chunkIndex() < 0
+                    || !seenCandidates.add(candidate)) {
+                continue;
+            }
+            denseRank.add(new RrfRankerService.CandidateChunk(
+                    candidate.prontuarioId(), candidate.chunkIndex()));
+        }
+
+        Map<Long, List<String>> chunksByRecord = new LinkedHashMap<>();
+        List<RrfRankerService.CandidateChunk> authorizedDenseRank = new ArrayList<>();
+        for (RrfRankerService.CandidateChunk candidate : denseRank) {
+            ClinicalDocumentResponse document = documentsByRecord.get(candidate.prontuarioId());
+            if (document == null) {
+                continue;
+            }
+            List<String> chunks = chunksByRecord.get(candidate.prontuarioId());
+            if (chunks == null) {
+                chunks = ClinicalChunkHydrator.split(RagIndexRequest.from(document));
+                chunksByRecord.put(candidate.prontuarioId(), chunks);
+            }
+            if (candidate.chunkIndex() < chunks.size()) {
+                authorizedDenseRank.add(candidate);
+            }
+        }
+
+        List<RrfRankerService.CandidateChunk> sparseRank = lexicalRanker.rank(question, lexicalRecords);
+        List<RrfRankerService.CandidateChunk> fusedCandidates = rrfRanker
+                .fuseRrf(authorizedDenseRank, sparseRank, 5);
+        if (fusedCandidates.isEmpty()) {
+            return noHistoryRecords();
+        }
+
+        HistorySearchPreparation preparation = hydrateAuthorizedHistoryChunks(
+                context, fusedCandidates, documentsByRecord);
+        if (preparation.chunks().isEmpty()) {
+            return noHistoryRecords();
+        }
+        String answer = ragServiceClient.synthesize(context.patientId(), question, preparation.chunks()).resposta();
+        return new SemanticHistorySearchResponse(answer, preparation.sources());
+    }
+
+    @Transactional
+    public HistorySearchContext authorizeHistorySearch(long patientId, String actorEmail, String ip) {
         UserAccount actor = requireActor(actorEmail);
         if (actor.getRole() != Role.ROLE_MEDICO
                 && actor.getRole() != Role.ROLE_ADMIN
@@ -447,7 +521,7 @@ public class ClinicService {
                 "SELECT EXISTS (SELECT 1 FROM tb_pacientes WHERE id = ? AND ativo = TRUE)",
                 Boolean.class, patientId);
         if (!Boolean.TRUE.equals(activePatient)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Paciente não encontrado ou inativo.");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, PATIENT_NOT_FOUND);
         }
         if (actor.getRole() == Role.ROLE_MEDICO) {
             Boolean assigned = jdbc.queryForObject("""
@@ -462,46 +536,141 @@ public class ClinicService {
             }
         }
         audit(actor.getId(), patientId, "BUSCA_SEMANTICA_HISTORICO", ip);
-        List<SemanticHistoryCandidate> candidates = ragServiceClient
-                .retrieveCandidates(patientId, question).candidatos();
-        if (candidates.isEmpty()) {
-            return noHistoryRecords();
+        return new HistorySearchContext(patientId, actor.getId(), actor.getRole());
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> authorizedHistoryRecordIds(HistorySearchContext context) {
+        String sql = """
+                SELECT record.id
+                FROM tb_prontuarios record
+                JOIN tb_pacientes patient ON patient.id = record.paciente_id
+                JOIN tb_medicos record_doctor ON record_doctor.id = record.medico_id
+                WHERE record.paciente_id = ?
+                  AND patient.ativo = TRUE
+                """;
+        List<Object> parameters = new ArrayList<>();
+        parameters.add(context.patientId());
+        if (context.actorRole() == Role.ROLE_MEDICO) {
+            sql += """
+                    AND record_doctor.usuario_id = ?
+                    AND EXISTS (
+                        SELECT 1 FROM tb_consultas assigned_appointment
+                        JOIN tb_medicos assigned_doctor ON assigned_doctor.id = assigned_appointment.medico_id
+                        WHERE assigned_appointment.paciente_id = record.paciente_id
+                          AND assigned_doctor.usuario_id = ?
+                          AND assigned_appointment.status <> 'CANCELADA'
+                    )
+                    """;
+            parameters.add(context.actorUserId());
+            parameters.add(context.actorUserId());
+        }
+        sql += " ORDER BY record.criado_em DESC, record.id DESC LIMIT ?";
+        parameters.add(ClinicContracts.MAX_AUTHORIZED_RECORD_IDS + 1);
+        List<Long> recordIds = jdbc.query(sql, (rs, row) -> rs.getLong(1), parameters.toArray());
+        if (recordIds.size() > ClinicContracts.MAX_AUTHORIZED_RECORD_IDS) {
+            throw new ResponseStatusException(
+                    HttpStatus.PAYLOAD_TOO_LARGE, "O escopo autorizado excede o limite de registros da busca.");
+        }
+        return List.copyOf(recordIds);
+    }
+
+    public List<RrfRankerService.CandidateChunk> filterAuthorizedHistoryCandidates(
+            HistorySearchContext context, List<RrfRankerService.CandidateChunk> candidates) {
+        List<RrfRankerService.CandidateChunk> uniqueCandidates = candidates.stream()
+                .filter(candidate -> candidate != null && candidate.prontuarioId() > 0 && candidate.chunkIndex() >= 0)
+                .distinct()
+                .limit(60)
+                .toList();
+        if (uniqueCandidates.isEmpty()) {
+            return List.of();
         }
 
-        Set<SemanticHistoryCandidate> seenCandidates = new HashSet<>();
-        Map<Long, ClinicalDocumentResponse> documentsByRecord = new LinkedHashMap<>();
+        String candidateTuples = String.join(", ",
+                java.util.Collections.nCopies(uniqueCandidates.size(), "(?, ?)"));
+        String doctorAccess = context.actorRole() == Role.ROLE_MEDICO ? """
+                AND record_doctor.usuario_id = ?
+                AND EXISTS (
+                    SELECT 1 FROM tb_consultas assigned_appointment
+                    JOIN tb_medicos assigned_doctor ON assigned_doctor.id = assigned_appointment.medico_id
+                    WHERE assigned_appointment.paciente_id = record.paciente_id
+                      AND assigned_doctor.usuario_id = ?
+                      AND assigned_appointment.status <> 'CANCELADA'
+                )
+                """ : "";
+        String sql = """
+                SELECT fts.prontuario_id, fts.chunk_index
+                FROM tb_prontuario_fts_index fts
+                JOIN tb_prontuarios record
+                  ON record.id = fts.prontuario_id
+                 AND record.paciente_id = fts.patient_id
+                JOIN tb_pacientes patient ON patient.id = record.paciente_id
+                JOIN tb_medicos record_doctor ON record_doctor.id = record.medico_id
+                WHERE fts.patient_id = ?
+                  AND record.paciente_id = ?
+                  AND patient.ativo = TRUE
+                  AND (fts.prontuario_id, fts.chunk_index) IN (%s)
+                """.formatted(candidateTuples) + doctorAccess;
+        List<Object> parameters = new ArrayList<>();
+        parameters.add(context.patientId());
+        parameters.add(context.patientId());
+        for (RrfRankerService.CandidateChunk candidate : uniqueCandidates) {
+            parameters.add(candidate.prontuarioId());
+            parameters.add(candidate.chunkIndex());
+        }
+        if (context.actorRole() == Role.ROLE_MEDICO) {
+            parameters.add(context.actorUserId());
+            parameters.add(context.actorUserId());
+        }
+
+        Set<RrfRankerService.CandidateChunk> authorized = new HashSet<>(jdbc.query(
+                sql,
+                (rs, row) -> new RrfRankerService.CandidateChunk(
+                        rs.getLong("prontuario_id"), rs.getInt("chunk_index")),
+                parameters.toArray()));
+        return uniqueCandidates.stream().filter(authorized::contains).toList();
+    }
+
+    public HistorySearchPreparation hydrateAuthorizedHistoryChunks(
+            HistorySearchContext context, List<RrfRankerService.CandidateChunk> candidates) {
+        return hydrateAuthorizedHistoryChunks(context, candidates, Map.of());
+    }
+
+    private HistorySearchPreparation hydrateAuthorizedHistoryChunks(
+            HistorySearchContext context,
+            List<RrfRankerService.CandidateChunk> candidates,
+            Map<Long, ClinicalDocumentResponse> indexedDocuments) {
         Map<Long, ClinicalDocumentResponse> sourcesByConsultation = new LinkedHashMap<>();
+        Map<Long, ClinicalDocumentResponse> documentsByRecord = new LinkedHashMap<>();
+        Map<Long, List<String>> chunksByRecord = new LinkedHashMap<>();
         List<SemanticHistoryChunk> hydratedChunks = new ArrayList<>();
-        for (SemanticHistoryCandidate candidate : candidates) {
-            if (candidate == null || candidate.prontuarioId() == null || candidate.prontuarioId() <= 0
-                    || candidate.chunkIndex() == null || candidate.chunkIndex() < 0
-                    || !seenCandidates.add(candidate)) {
+        Set<RrfRankerService.CandidateChunk> seen = new HashSet<>();
+        for (RrfRankerService.CandidateChunk candidate : candidates) {
+            if (candidate == null || candidate.prontuarioId() <= 0 || candidate.chunkIndex() < 0
+                    || !seen.add(candidate) || hydratedChunks.size() >= 5) {
                 continue;
             }
-            long recordId = candidate.prontuarioId();
-            if (!documentsByRecord.containsKey(recordId)) {
-                ClinicalDocumentResponse document = authorizedHistoryDocument(recordId, patientId, actor, ip);
-                if (document != null) {
-                    documentsByRecord.put(recordId, document);
-                }
+            ClinicalDocumentResponse document = indexedDocuments.get(candidate.prontuarioId());
+            if (document == null) {
+                document = documentsByRecord.computeIfAbsent(candidate.prontuarioId(),
+                        recordId -> authorizedHistoryDocument(recordId, context));
+            } else {
+                documentsByRecord.put(candidate.prontuarioId(), document);
             }
-            ClinicalDocumentResponse document = documentsByRecord.get(recordId);
             if (document == null) {
                 continue;
             }
-            List<String> chunks = ClinicalChunkHydrator.split(RagIndexRequest.from(document));
-            int chunkIndex = candidate.chunkIndex();
-            if (chunkIndex >= chunks.size()) {
+            List<String> chunks = chunksByRecord.get(candidate.prontuarioId());
+            if (chunks == null) {
+                chunks = ClinicalChunkHydrator.split(RagIndexRequest.from(document));
+                chunksByRecord.put(candidate.prontuarioId(), chunks);
+            }
+            if (candidate.chunkIndex() >= chunks.size()) {
                 continue;
             }
-            hydratedChunks.add(new SemanticHistoryChunk(chunks.get(chunkIndex)));
+            hydratedChunks.add(new SemanticHistoryChunk(chunks.get(candidate.chunkIndex())));
             sourcesByConsultation.putIfAbsent(document.consultaId(), document);
         }
-
-        if (hydratedChunks.isEmpty()) {
-            return noHistoryRecords();
-        }
-        String answer = ragServiceClient.synthesize(patientId, question, hydratedChunks).resposta();
         List<SemanticHistorySource> sources = sourcesByConsultation.values().stream()
                 .map(document -> new SemanticHistorySource(
                         document.consultaId(),
@@ -510,15 +679,22 @@ public class ClinicService {
                                 : document.finalizadoEm().toLocalDate(),
                         document.medicoNome()))
                 .toList();
-        return new SemanticHistorySearchResponse(answer, sources);
+        return new HistorySearchPreparation(List.copyOf(hydratedChunks), sources);
+    }
+
+    public record HistorySearchContext(long patientId, long actorUserId, Role actorRole) {
+    }
+
+    public record HistorySearchPreparation(
+            List<SemanticHistoryChunk> chunks,
+            List<SemanticHistorySource> sources) {
     }
 
     private SemanticHistorySearchResponse noHistoryRecords() {
         return new SemanticHistorySearchResponse("Não há registros anteriores sobre a questão.", List.of());
     }
 
-    private ClinicalDocumentResponse authorizedHistoryDocument(
-            long recordId, long patientId, UserAccount actor, String ip) {
+    private ClinicalDocumentResponse authorizedHistoryDocument(long recordId, HistorySearchContext context) {
         List<HistoryRecordAccess> access = jdbc.query("""
                 SELECT r.paciente_id, m.usuario_id, p.ativo,
                        EXISTS (
@@ -533,17 +709,17 @@ public class ClinicService {
                 WHERE r.id = ?
                 """, (rs, row) -> new HistoryRecordAccess(
                         rs.getLong(1), rs.getLong(2), rs.getBoolean(3), rs.getBoolean(4)),
-                actor.getId(), recordId);
+                context.actorUserId(), recordId);
         if (access.isEmpty()) {
             return null;
         }
         HistoryRecordAccess record = access.getFirst();
-        if (record.patientId() != patientId || !record.patientActive()
-                || actor.getRole() == Role.ROLE_MEDICO
-                        && (!record.assigned() || !actor.getId().equals(record.doctorUserId()))) {
+        if (record.patientId() != context.patientId() || !record.patientActive()
+                || context.actorRole() == Role.ROLE_MEDICO
+                        && (!record.assigned() || context.actorUserId() != record.doctorUserId())) {
             return null;
         }
-        return clinicalDocument(recordId, actor, ip);
+        return clinicalDocument(recordId, null, null);
     }
 
     @Transactional
@@ -767,9 +943,12 @@ public class ClinicService {
     }
 
     private void scheduleRagIndex(ClinicalDocumentResponse document) {
-        outboxService.enqueue(document.id(), RagIndexRequest.from(document));
+        RagIndexRequest request = RagIndexRequest.from(document);
+        clinicalChunkFtsIndexer.index(request);
+        outboxService.enqueue(document.id(), request);
     }
 
+    @Transactional(readOnly = true)
     RagIndexRequest ragIndexRequestForBackfill(long recordId) {
         return RagIndexRequest.from(clinicalDocument(recordId, null, null));
     }

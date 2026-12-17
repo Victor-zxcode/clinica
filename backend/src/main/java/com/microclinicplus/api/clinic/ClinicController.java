@@ -9,13 +9,17 @@ import com.microclinicplus.api.auth.Role;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -28,15 +32,18 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @Tag(name = "Operação Clínica", description = "Agenda, prontuários e financeiro da clínica")
 public class ClinicController {
 
     private final ClinicService clinic;
+    private final IaSearchStreamingService iaSearchStreaming;
 
-    public ClinicController(ClinicService clinic) {
+    public ClinicController(ClinicService clinic, IaSearchStreamingService iaSearchStreaming) {
         this.clinic = clinic;
+        this.iaSearchStreaming = iaSearchStreaming;
     }
 
     @GetMapping("/api/v1/medicos")
@@ -169,6 +176,24 @@ public class ClinicController {
             HttpServletRequest request) {
         return clinic.searchPatientHistory(
                 patientId, body.pergunta(), actor.getName(), request.getRemoteAddr());
+    }
+
+    @GetMapping(
+            value = "/api/v1/pacientes/{patientId}/ia-search/stream",
+            produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ROLE_MEDICO')")
+    @Operation(summary = "Transmite progressivamente a busca do histórico clínico")
+    public ResponseEntity<SseEmitter> streamPatientHistory(
+            @PathVariable @Positive long patientId,
+            @RequestParam("pergunta") @NotBlank @Size(max = 2000) String question,
+            Authentication actor,
+            HttpServletRequest request) {
+        SseEmitter emitter = iaSearchStreaming.stream(
+                patientId, question, actor.getName(), request.getRemoteAddr());
+        return ResponseEntity.ok()
+                .contentType(MediaType.TEXT_EVENT_STREAM)
+                .cacheControl(CacheControl.noStore())
+                .body(emitter);
     }
 
     @PostMapping("/api/v1/prontuarios/{recordId}/adendos")

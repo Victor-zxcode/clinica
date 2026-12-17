@@ -20,6 +20,8 @@ import jakarta.validation.constraints.Size;
 
 public final class ClinicContracts {
 
+    public static final int MAX_AUTHORIZED_RECORD_IDS = 1000;
+
     private ClinicContracts() {
     }
 
@@ -65,7 +67,13 @@ public final class ClinicContracts {
             @NotBlank @Size(max = 12000) String condutaMedica) {
     }
 
-    public record SemanticHistorySearchRequest(@NotBlank @Size(max = 2000) String pergunta) {
+    public record SemanticHistorySearchRequest(
+            @NotBlank @Size(max = 2000) String pergunta) {
+    }
+
+    public record RagCandidateRequest(
+            @NotBlank @Size(max = 2000) String pergunta,
+            @NotNull @Size(max = MAX_AUTHORIZED_RECORD_IDS) List<@NotNull @Positive Long> prontuarioIds) {
     }
 
     public record SemanticHistoryCandidate(

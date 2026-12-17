@@ -1,9 +1,11 @@
 package com.clinica.rag;
 
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.StringJoiner;
@@ -20,6 +22,20 @@ import jakarta.transaction.Transactional;
 public class ProntuarioEmbeddingRepository {
 
     private static final int VECTOR_DIMENSION = 768;
+    static final String CANDIDATE_QUERY = """
+            WITH nearest_candidates AS MATERIALIZED (
+                SELECT embedding.prontuario_id, embedding.chunk_index,
+                       embedding.embedding <=> ?::vector AS cosine_distance
+                FROM tb_prontuario_embeddings AS embedding
+                WHERE embedding.prontuario_id = ANY (?)
+                  AND 1 - (embedding.embedding <=> ?::vector) >= ?
+                ORDER BY embedding.embedding <=> ?::vector
+                LIMIT ?
+            )
+            SELECT prontuario_id, chunk_index
+            FROM nearest_candidates
+            ORDER BY cosine_distance, prontuario_id, chunk_index
+            """;
     private final DataSource dataSource;
 
     @Inject
@@ -58,31 +74,37 @@ public class ProntuarioEmbeddingRepository {
         }
     }
 
+    @Transactional
     public List<RagContracts.ChunkKey> searchCandidates(
-            long pacienteId, Embedding queryEmbedding, int maxResults, double minScore) {
+            List<Long> prontuarioIds, Embedding queryEmbedding, int maxResults, double minScore) {
+        if (prontuarioIds == null || prontuarioIds.isEmpty()) {
+            return List.of();
+        }
         String queryVector = vectorLiteral(queryEmbedding);
-        try (Connection connection = dataSource.getConnection();
-                PreparedStatement statement = connection.prepareStatement("""
-                        SELECT embedding.prontuario_id, embedding.chunk_index
-                        FROM tb_prontuario_embeddings AS embedding
-                        JOIN tb_prontuarios AS prontuario ON prontuario.id = embedding.prontuario_id
-                        WHERE prontuario.paciente_id = ?
-                          AND 1 - (embedding.embedding <=> ?::vector) >= ?
-                        ORDER BY embedding.embedding <=> ?::vector,
-                                 embedding.prontuario_id, embedding.chunk_index
-                        LIMIT ?
-                        """)) {
-            statement.setLong(1, pacienteId);
-            statement.setString(2, queryVector);
-            statement.setDouble(3, minScore);
-            statement.setString(4, queryVector);
-            statement.setInt(5, maxResults);
-            try (ResultSet result = statement.executeQuery()) {
-                List<RagContracts.ChunkKey> candidates = new ArrayList<>();
-                while (result.next()) {
-                    candidates.add(new RagContracts.ChunkKey(result.getLong(1), result.getInt(2)));
+        try (Connection connection = dataSource.getConnection()) {
+            Array ids = connection.createArrayOf("int8", prontuarioIds.toArray(Long[]::new));
+            try {
+                try (Statement settings = connection.createStatement()) {
+                    settings.execute("SET LOCAL hnsw.ef_search = 100");
+                    settings.execute("SET LOCAL hnsw.iterative_scan = relaxed_order");
                 }
-                return List.copyOf(candidates);
+                try (PreparedStatement statement = connection.prepareStatement(CANDIDATE_QUERY)) {
+                    statement.setString(1, queryVector);
+                    statement.setArray(2, ids);
+                    statement.setString(3, queryVector);
+                    statement.setDouble(4, minScore);
+                    statement.setString(5, queryVector);
+                    statement.setInt(6, maxResults);
+                    try (ResultSet result = statement.executeQuery()) {
+                        List<RagContracts.ChunkKey> candidates = new ArrayList<>();
+                        while (result.next()) {
+                            candidates.add(new RagContracts.ChunkKey(result.getLong(1), result.getInt(2)));
+                        }
+                        return List.copyOf(candidates);
+                    }
+                }
+            } finally {
+                ids.free();
             }
         } catch (SQLException exception) {
             throw new IllegalStateException("Não foi possível buscar candidatos vetoriais.", exception);

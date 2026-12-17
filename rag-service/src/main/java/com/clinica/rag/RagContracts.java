@@ -12,10 +12,14 @@ import jakarta.validation.constraints.Size;
 
 public final class RagContracts {
 
+    public static final int MAX_AUTHORIZED_RECORD_IDS = 1000;
+
     private RagContracts() {
     }
 
-    public record SearchRequest(@NotBlank @Size(max = 2000) String pergunta) {
+    public record SearchRequest(
+            @NotBlank @Size(max = 2000) String pergunta,
+            @NotNull @Size(max = MAX_AUTHORIZED_RECORD_IDS) List<@NotNull @Positive Long> prontuarioIds) {
     }
 
     public record CandidateResponse(List<ChunkKey> candidatos) {
